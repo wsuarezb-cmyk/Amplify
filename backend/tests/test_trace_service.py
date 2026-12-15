@@ -1,12 +1,16 @@
 import csv
 import io
+import json
 from datetime import date, datetime
 
 import pytest
 
 from backend.services.trace_service import (
-    TraceService, _aggregate_seller_rollups, inspect_send_csv, normalize_email,
-    parse_send_csv, parse_trace_input,
+    DATASET_COLUMNS, GLOBAL_AUDIENCE_COLUMNS, GLOBAL_SOURCE_COLUMNS,
+    GLOBAL_BASE_ROWS_CACHE_TTL_SECONDS, TraceService, _GLOBAL_BASE_ROWS_CACHE,
+    _GLOBAL_QUERY_CACHE,
+    _aggregate_seller_rollups, _global_category_sql, _global_filter_conditions,
+    inspect_send_csv, normalize_email, parse_send_csv, parse_trace_input,
 )
 
 
@@ -14,12 +18,16 @@ class TraceFakeBQ:
     def __init__(self, rows=None):
         self.rows = rows or []
         self.responses = []
+        self.response_map = {}
         self.queries = []
         self.inserts = []
         self.dml = []
 
     def query(self, sql, params=None, timeout_s=None):
         self.queries.append((sql, params or [], timeout_s))
+        for marker, response in self.response_map.items():
+            if marker in sql:
+                return response
         if self.responses:
             return self.responses.pop(0)
         return list(self.rows)
@@ -296,6 +304,65 @@ def test_export_writes_exact_csv_header_and_audit_without_identifiers():
     assert bq.inserts[1] == ("project.dataset.trace_audience_history", audit_rows)
 
 
+def test_global_export_reuses_csv_audit_and_member_contract():
+    _GLOBAL_BASE_ROWS_CACHE.clear()
+    source_rows = []
+    for seller, email, phone in [
+        ("S1", "one@example.com", "111"), ("S2", None, "222"),
+    ]:
+        row_data = {column: None for column in GLOBAL_SOURCE_COLUMNS}
+        row_data.update({
+            "Pais": "Chile", "src_id": seller, "contacto": "Comercial",
+            "email": email, "phone": phone, "flag_or0_sin_login_3m": 0,
+        })
+        source_rows.append(row_data)
+    bq = TraceFakeBQ(source_rows)
+    service = TraceService(
+        bq,
+        audit_table_id="project.dataset.trace_audience_history",
+        members_table_id="project.dataset.trace_audience_members",
+    )
+    content, filename = service.global_export(
+        "Chile", {"operational_exclusion": ["KEEP"]}, "campaign-global", True,
+        "user@example.com",
+    )
+
+    rows = list(csv.reader(io.StringIO(content)))
+    assert rows == [
+        ["email", "seller_id", "phone"],
+        ["one@example.com", "S1", "111"],
+        ["", "S2", "222"],
+    ]
+    assert filename.endswith(".csv")
+    sql, params, timeout = bq.queries[0]
+    assert "flag_or0_sin_login_3m" in sql
+    assert params == []
+    assert timeout == 180
+    assert len(bq.queries) == 1
+
+    member_rows = bq.inserts[0][1]
+    audit = bq.inserts[1][1][0]
+    assert len(member_rows) == 2
+    assert audit["search_type"] == "global"
+    assert audit["template"] == "campaign-global"
+    assert audit["initial_sellers"] == 2
+    assert audit["final_contacts"] == 2
+    assert json.loads(audit["filters_json"]) == {
+        "global_scope": ["Chile"], "operational_exclusion": ["KEEP"],
+    }
+
+
+def test_global_export_requires_confirmation_before_querying():
+    bq = TraceFakeBQ()
+    service = TraceService(bq)
+
+    with pytest.raises(PermissionError, match="Confirma explícitamente los filtros"):
+        service.global_export("all", {}, "campaign", False, "user@example.com")
+
+    assert bq.queries == []
+    assert bq.inserts == []
+
+
 def test_export_cleans_up_members_when_audience_history_insert_fails():
     class FailingAuditBQ(TraceFakeBQ):
         def insert_rows_dml(self, table_id, rows):
@@ -552,3 +619,144 @@ def test_dataset_returns_explicit_columns_once_and_reconciles_inputs():
     assert result["matching"]["not_found_values"] == ["MISSING"]
     assert result["input"]["duplicates"] == 1
     assert result["input_reconciled"] is True
+
+
+def test_global_base_dataset_returns_filter_columns_and_uses_daily_process_cache():
+    _GLOBAL_BASE_ROWS_CACHE.clear()
+    source_row = {
+        column: f"value-{column}" for column in set(DATASET_COLUMNS + ["Nombre", "Rut"])
+    }
+    bq = TraceFakeBQ([source_row])
+    service = TraceService(bq)
+
+    first = service.global_base_dataset()
+    second = service.global_base_dataset()
+
+    assert first["dataset"]["columns"] == GLOBAL_SOURCE_COLUMNS
+    assert first["dataset"]["rows"] == [[source_row.get(column) for column in GLOBAL_SOURCE_COLUMNS]]
+    assert second == first
+    assert GLOBAL_BASE_ROWS_CACHE_TTL_SECONDS == 24 * 60 * 60
+    assert len(bq.queries) == 1
+
+
+def test_global_filter_sql_matches_null_multiselect_and_operational_categories():
+    assert _global_category_sql("country", "contacts") == (
+        "COALESCE(CAST(contacts.Pais AS STRING), '__NULL__')"
+    )
+    assert _global_category_sql("operational_exclusion") == (
+        "CASE WHEN flag_or0_sin_login_3m IS NULL THEN '__NULL__' "
+        "WHEN CAST(flag_or0_sin_login_3m AS STRING) = '1' THEN 'EXCLUDE' ELSE 'KEEP' END"
+    )
+
+    conditions, params = _global_filter_conditions({
+        "country": ["Chile", "__NULL__"],
+        "has_sales": ["1", "0"],
+        "operational_exclusion": ["KEEP"],
+    })
+
+    sql = " AND ".join(conditions)
+    assert "COALESCE(CAST(Pais AS STRING), '__NULL__') IN UNNEST(@global_filter_country)" in sql
+    assert "COALESCE(CAST(tiene_venta_12m AS STRING), '__NULL__') IN UNNEST(@global_filter_has_sales)" in sql
+    assert "CASE WHEN flag_or0_sin_login_3m IS NULL THEN '__NULL__'" in sql
+    assert "!= 'EXCLUDE' AND" in sql
+    assert {parameter.name: set(parameter.values) for parameter in params} == {
+        "global_filter_country": {"Chile", "__NULL__"},
+        "global_filter_has_sales": {"0", "1"},
+        "global_filter_operational_exclusion": {"KEEP"},
+    }
+
+
+def test_global_dataset_uses_global_scope_exact_metrics_and_bounded_pagination():
+    _GLOBAL_QUERY_CACHE.clear()
+    bq = TraceFakeBQ()
+    bq.response_map = {
+        "AS base_contacts": [{
+            "base_contacts": 1004, "base_sellers": 3, "base_sellers_with_contact": 2,
+            "filtered_contacts": 1004, "eligible_sellers": 3, "final_contacts": 3,
+            "final_sellers_with_contact": 2, "sellers_with_multiple_contacts": 1,
+        }],
+        "GROUPING SETS": [
+            {"dimension": "country", "value": "Chile", "sellers": 2, "contacts": 2},
+            {"dimension": "country", "value": "Perú", "sellers": 2, "contacts": 2},
+        ],
+        "UNNEST([": [{"dimension": "country", "value": "Chile", "sellers": 2}],
+        "LIMIT @limit OFFSET @offset": [{"Pais": "Chile", "Nombre": "A", "Rut": "1", "src_id": "S1"}],
+    }
+    service = TraceService(bq)
+
+    result = service.global_dataset("all", {}, page=2)
+
+    assert result["scope"] == "all"
+    assert result["columns"] == GLOBAL_AUDIENCE_COLUMNS
+    assert result["metrics"]["foundSellers"] == 3
+    assert result["metrics"]["eligibleSellers"] == 3
+    assert result["metrics"]["sellersWithoutContact"] == 1
+    assert result["metrics"]["sellersWithMultipleContacts"] == 1
+    assert result["metrics"]["reconciled"] is True
+    assert sum(item["sellers"] for item in result["charts"]["country"]) == 4
+    assert result["pagination"] == {
+        "page": 2, "page_size": 500, "total_rows": 1004,
+        "total_sellers": 3, "total_pages": 3,
+    }
+    assert len(bq.queries) == 4
+    page_sql, page_params, _timeout = next(
+        query for query in bq.queries if "LIMIT @limit OFFSET @offset" in query[0]
+    )
+    assert "ORDER BY Pais, src_id, contacto, email, phone, Nombre, Rut" in page_sql
+    assert next(param.value for param in page_params if param.name == "limit") == 500
+    assert next(param.value for param in page_params if param.name == "offset") == 500
+
+    service.global_dataset("all", {}, page=2)
+    assert len(bq.queries) == 4
+
+
+def test_global_dataset_combines_filters_and_counts_sellers_by_src_id():
+    _GLOBAL_QUERY_CACHE.clear()
+    bq = TraceFakeBQ()
+    bq.response_map = {
+        "AS base_contacts": [{
+            "base_contacts": 3, "base_sellers": 2, "base_sellers_with_contact": 2,
+            "filtered_contacts": 2, "eligible_sellers": 1, "final_contacts": 2,
+            "final_sellers_with_contact": 1, "sellers_with_multiple_contacts": 1,
+            "stage_0_before_sellers": 2, "stage_0_remaining_sellers": 1,
+            "stage_0_before_contacts": 3, "stage_0_remaining_contacts": 2,
+            "stage_1_before_sellers": 1, "stage_1_remaining_sellers": 1,
+            "stage_1_before_contacts": 2, "stage_1_remaining_contacts": 2,
+        }],
+        "GROUPING SETS": [{"dimension": "country", "value": "Chile", "sellers": 1, "contacts": 2}],
+        "UNNEST([": [
+            {"dimension": "country", "value": "Chile", "sellers": 1},
+            {"dimension": "operational_exclusion", "value": "EXCLUDE", "sellers": 1},
+            {"dimension": "operational_exclusion", "value": "KEEP", "sellers": 1},
+        ],
+        "LIMIT @limit OFFSET @offset": [{"Pais": "Chile", "src_id": "S1"}, {"Pais": "Chile", "src_id": "S1"}],
+    }
+    filters = {"country": ["Chile"], "operational_exclusion": ["KEEP"]}
+
+    result = TraceService(bq).global_dataset("Chile", filters, page=1)
+
+    assert result["pagination"]["total_rows"] == 2
+    assert result["pagination"]["total_sellers"] == 1
+    assert result["metrics"]["foundSellers"] == 2
+    assert result["metrics"]["eligibleSellers"] == 1
+    assert result["metrics"]["excludedSellers"] == 1
+    assert result["metrics"]["reconciled"] is True
+    assert [stage["rule"] for stage in result["stages"]] == [
+        "country", "operational_exclusion", "contact_channel",
+    ]
+    assert result["facets"]["country"] == [{"value": "Chile", "sellers": 1}]
+    assert result["facets"]["operational_exclusion"] == [
+        {"value": "EXCLUDE", "sellers": 1}, {"value": "KEEP", "sellers": 1},
+    ]
+    facet_sql = next(sql for sql, _params, _timeout in bq.queries if "UNNEST([" in sql)
+    country_facet = facet_sql.split("STRUCT('country' AS dimension", 1)[1].split(
+        "STRUCT('operational_exclusion' AS dimension", 1
+    )[0]
+    operational_facet = facet_sql.split(
+        "STRUCT('operational_exclusion' AS dimension", 1
+    )[1].split("]) AS facet", 1)[0]
+    assert "global_filter_country" not in country_facet
+    assert "global_filter_operational_exclusion" in country_facet
+    assert "global_filter_country" in operational_facet
+    assert "global_filter_operational_exclusion" not in operational_facet
+    assert len(bq.queries) == 4

@@ -13,6 +13,19 @@ class AudiencePreviewRequest(BaseModel):
     filters: dict[str, list[str]] = Field(default_factory=dict)
 
 
+class GlobalAudienceRequest(BaseModel):
+    scope: Literal["all", "Chile", "Perú", "Colombia"]
+    filters: dict[str, list[str]] = Field(default_factory=dict)
+    page: int = Field(default=1, ge=1)
+
+
+class GlobalAudienceExportRequest(BaseModel):
+    scope: Literal["all", "Chile", "Perú", "Colombia"]
+    filters: dict[str, list[str]] = Field(default_factory=dict)
+    template: str = Field(min_length=1, max_length=256)
+    confirm_filters: bool = False
+
+
 class AudienceExportRequest(AudiencePreviewRequest):
     template: str = Field(min_length=1, max_length=256)
     confirm_warnings: bool = False
@@ -38,3 +51,4 @@ class TraceSendDetailQuery(BaseModel):
 
 class TraceTeamsNotifyRequest(BaseModel):
     recipients: list[str] = Field(min_length=1, max_length=20)
+    country_channel: Literal["CL", "PE", "CO"]

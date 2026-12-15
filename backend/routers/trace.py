@@ -11,6 +11,7 @@ from backend.dependencies import get_bq, get_current_user, require_role
 from backend.models.auth import UserContext
 from backend.models.trace import (
     AudienceExportRequest, AudiencePreviewRequest, AudienceSearchRequest,
+    GlobalAudienceExportRequest, GlobalAudienceRequest,
     TraceTeamsNotifyRequest,
 )
 from backend.services.trace_service import TraceService
@@ -79,6 +80,44 @@ def audience_dataset(
         return service.dataset(body.raw_input, body.search_type)
     except Exception as exc:
         raise _http_error(exc) from exc
+
+
+@router.get("/audiences/global/dataset")
+def global_audience_dataset(service: TraceService = Depends(get_trace_service)):
+    try:
+        return service.global_base_dataset()
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/audiences/global")
+def global_audience(
+    body: GlobalAudienceRequest,
+    service: TraceService = Depends(get_trace_service),
+):
+    try:
+        return service.global_dataset(body.scope, body.filters, body.page)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/audiences/global/export")
+def global_audience_export(
+    body: GlobalAudienceExportRequest,
+    service: TraceService = Depends(get_trace_service),
+    user: UserContext = Depends(get_current_user),
+):
+    try:
+        csv_content, filename = service.global_export(
+            body.scope, body.filters, body.template, body.confirm_filters, user.email,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+    return Response(
+        content=csv_content.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.post("/audiences/preview")
@@ -276,7 +315,7 @@ def notify_send_reconciliation_teams(
             settings.TRACE_TEAMS_ALLOWED_EMAIL_DOMAINS,
             settings.TRACE_TEAMS_MAX_RECIPIENTS,
         )
-        notification_service = get_teams_notification_service(settings)
+        notification_service = get_teams_notification_service(settings, body.country_channel)
         notification_service.validate_configuration()
         try:
             directory_names = get_display_names_by_email(service.bq, recipients)
@@ -288,7 +327,7 @@ def notify_send_reconciliation_teams(
             directory_names = {}
         return notification_service.notify(
             reconciliation, recipients, user.email,
-            directory_names,
+            directory_names, country_channel=body.country_channel,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

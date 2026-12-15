@@ -58,7 +58,7 @@ const HISTORY_FILTER_LABELS = {
   contact_type: 'Tipo de contacto', has_sales: 'Tiene venta', seller_segment: 'Segmento',
   has_catalog: 'Tiene catálogo', seller_status: 'Estado seller', held: 'HELD',
   unsubscribed: 'Desuscrito', seller_delist: 'Seller delist', geography: 'Geografía',
-  country: 'País', operational_exclusion: 'Exclusión operacional',
+  country: 'País', operational_exclusion: 'Exclusión operacional', global_scope: 'Alcance global',
 };
 
 const HISTORY_VALUE_LABELS = {
@@ -81,7 +81,7 @@ function HistoryDetail({ item }) {
   const warnings = parseHistoryValue(item.warnings_json, []);
   const exclusionItems = Array.isArray(exclusions) ? exclusions : [];
   const warningItems = Array.isArray(warnings) ? warnings : [];
-  const searchLabels = { seller_id: 'Seller ID', rut: 'RUT', email: 'Email', phone: 'Teléfono', name: 'Nombre exacto' };
+  const searchLabels = { seller_id: 'Seller ID', rut: 'RUT', email: 'Email', phone: 'Teléfono', name: 'Nombre exacto', global: 'Consulta global' };
 
   return (
     <details className="trace-history-detail">

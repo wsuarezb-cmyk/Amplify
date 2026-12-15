@@ -6,8 +6,11 @@ import logging
 import re
 import time
 import uuid
-from collections import Counter
+from collections import Counter, OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from datetime import date, datetime, timezone
+from threading import RLock
 
 from google.cloud.bigquery import ArrayQueryParameter, ScalarQueryParameter
 
@@ -115,7 +118,7 @@ def inspect_send_csv(parsed: dict, email_column: str) -> dict:
         "emails": emails,
     }
 
-# Columnas mínimas que la pantalla necesita para filtrar, graficar y conciliar en memoria.
+
 DATASET_COLUMNS = [
     "src_id", "contacto", "email", "phone", "Pais", "geography", "tipo_seller",
     "tiene_venta_12m", "tiene_catalogo", "estado_sellers_sx", "mc_held_status",
@@ -159,10 +162,142 @@ FILTER_CATALOGS = {
     "seller_delist": ["Seller delist", "Seller OK"],
     "geography": ["National", "International"],
     "country": ["Chile", "Perú", "Colombia"],
-    "operational_exclusion": [
-        ("EXCLUDE", "Excluir"), ("KEEP", "Mantener"),
-    ],
+    "operational_exclusion": [("EXCLUDE", "Excluir"), ("KEEP", "Mantener")],
 }
+
+GLOBAL_AUDIENCE_COLUMNS = [
+    "Pais", "Nombre", "Rut", "src_id", "contacto", "email", "phone",
+    "tipo_seller", "desuscritos_mc", "mc_held_status",
+]
+GLOBAL_SOURCE_COLUMNS = list(dict.fromkeys([*GLOBAL_AUDIENCE_COLUMNS, *DATASET_COLUMNS]))
+GLOBAL_SOURCE_INDEX = {column: index for index, column in enumerate(GLOBAL_SOURCE_COLUMNS)}
+GLOBAL_CHART_DIMENSIONS = {
+    "country": "Pais",
+    "geography": "geography",
+    "seller_segment": "tipo_seller",
+    "seller_status": "estado_sellers_sx",
+    "contact_type": "contacto",
+}
+GLOBAL_PAGE_SIZE = 500
+GLOBAL_CACHE_TTL_SECONDS = 60
+GLOBAL_CACHE_MAX_ENTRIES = 128
+GLOBAL_BASE_ROWS_CACHE_TTL_SECONDS = 24 * 60 * 60
+_GLOBAL_QUERY_CACHE: OrderedDict[tuple, tuple[float, dict]] = OrderedDict()
+_GLOBAL_QUERY_CACHE_LOCK = RLock()
+_GLOBAL_BASE_ROWS_CACHE: dict[int, tuple[float, object, tuple[tuple, ...]]] = {}
+_GLOBAL_BASE_ROWS_LOCK = RLock()
+
+
+def _global_cache_get(key: tuple) -> dict | None:
+    now = time.monotonic()
+    with _GLOBAL_QUERY_CACHE_LOCK:
+        entry = _GLOBAL_QUERY_CACHE.get(key)
+        if entry is None:
+            return None
+        expires_at, value = entry
+        if expires_at <= now:
+            del _GLOBAL_QUERY_CACHE[key]
+            return None
+        _GLOBAL_QUERY_CACHE.move_to_end(key)
+        return deepcopy(value)
+
+
+def _global_cache_set(key: tuple, value: dict) -> None:
+    with _GLOBAL_QUERY_CACHE_LOCK:
+        _GLOBAL_QUERY_CACHE[key] = (time.monotonic() + GLOBAL_CACHE_TTL_SECONDS, deepcopy(value))
+        _GLOBAL_QUERY_CACHE.move_to_end(key)
+        while len(_GLOBAL_QUERY_CACHE) > GLOBAL_CACHE_MAX_ENTRIES:
+            _GLOBAL_QUERY_CACHE.popitem(last=False)
+
+
+def _normalize_global_filters(filters: dict) -> dict[str, list[str]]:
+    unknown = set(filters) - set(FILTER_COLUMNS)
+    if unknown:
+        raise ValueError("Se recibió un filtro de Trace no reconocido.")
+    normalized = {}
+    for key in FILTER_COLUMNS:
+        values = filters.get(key) or []
+        if len(values) > 100 or any(not isinstance(value, str) or len(value) > 128 for value in values):
+            raise ValueError("La selección del filtro de Trace supera el límite permitido.")
+        selected = sorted(set(values))
+        if selected:
+            normalized[key] = selected
+    return normalized
+
+
+def _global_category_sql(key: str, table_alias: str = "") -> str:
+    column = FILTER_COLUMNS[key][0]
+    reference = f"{table_alias}.{column}" if table_alias else column
+    if key == "operational_exclusion":
+        return (
+            f"CASE WHEN {reference} IS NULL THEN '{NULL_OPTION}' "
+            f"WHEN CAST({reference} AS STRING) = '1' THEN 'EXCLUDE' ELSE 'KEEP' END"
+        )
+    return f"COALESCE(CAST({reference} AS STRING), '{NULL_OPTION}')"
+
+
+def _global_filter_conditions(filters: dict[str, list[str]], omit_key: str | None = None):
+    conditions = []
+    params = []
+    for key in FILTER_COLUMNS:
+        values = filters.get(key) or []
+        if key == omit_key or not values:
+            continue
+        category = _global_category_sql(key)
+        parameter_name = f"global_filter_{key}"
+        if key == "operational_exclusion":
+            conditions.append(f"({category} != 'EXCLUDE' AND {category} IN UNNEST(@{parameter_name}))")
+        else:
+            conditions.append(f"{category} IN UNNEST(@{parameter_name})")
+        params.append(ArrayQueryParameter(parameter_name, "STRING", values))
+    return conditions, params
+
+
+def _global_scope_condition(scope: str):
+    if scope == "all":
+        return "TRUE", []
+    if scope not in {"Chile", "Perú", "Colombia"}:
+        raise ValueError("Selecciona un alcance global válido.")
+    return "Pais = @global_country", [ScalarQueryParameter("global_country", "STRING", scope)]
+
+
+def _global_where(scope: str, filters: dict[str, list[str]], omit_key: str | None = None):
+    scope_condition, scope_params = _global_scope_condition(scope)
+    filter_conditions, filter_params = _global_filter_conditions(filters, omit_key)
+    conditions = [scope_condition, *filter_conditions]
+    return " AND ".join(f"({condition})" for condition in conditions), scope_params + filter_params
+
+
+def _global_row_category(key: str, row: tuple) -> str:
+    value = row[GLOBAL_SOURCE_INDEX[FILTER_COLUMNS[key][0]]]
+    if key == "operational_exclusion":
+        if value is None:
+            return NULL_OPTION
+        return "EXCLUDE" if str(value) == "1" else "KEEP"
+    return NULL_OPTION if value is None else str(value)
+
+
+def _global_row_matches(row: tuple, filters: dict[str, list[str]], omit_key: str | None = None) -> bool:
+    for key, values in filters.items():
+        if key == omit_key or not values:
+            continue
+        category = _global_row_category(key, row)
+        if (key == "operational_exclusion" and category == "EXCLUDE") or category not in values:
+            return False
+    return True
+
+
+def _global_row_has_contact(row: tuple) -> bool:
+    return bool(row[GLOBAL_SOURCE_INDEX["email"]] or row[GLOBAL_SOURCE_INDEX["phone"]])
+
+
+def _global_row_sellers(rows: list[tuple]) -> set:
+    seller_index = GLOBAL_SOURCE_INDEX["src_id"]
+    return {row[seller_index] for row in rows if row[seller_index] is not None}
+
+
+def _dedupe_query_params(params: list) -> list:
+    return list({parameter.name: parameter for parameter in params}.values())
 
 
 def parse_trace_input(raw_input: str, search_type: str = "seller_id") -> dict:
@@ -369,6 +504,429 @@ class TraceService:
             },
         }
 
+    def _global_base_rows(self) -> tuple[tuple, ...]:
+        cache_key = id(self.bq)
+        now = time.monotonic()
+        with _GLOBAL_BASE_ROWS_LOCK:
+            cached = _GLOBAL_BASE_ROWS_CACHE.get(cache_key)
+            if cached and cached[1] is self.bq and cached[0] > now:
+                return cached[2]
+
+            rows = self.bq.query(
+                f"SELECT {', '.join(GLOBAL_SOURCE_COLUMNS)} FROM `{CONTACTS_TABLE}`",
+                timeout_s=180,
+            )
+            base_rows = tuple(
+                tuple(row.get(column) for column in GLOBAL_SOURCE_COLUMNS)
+                for row in rows
+            )
+            _GLOBAL_BASE_ROWS_CACHE.clear()
+            _GLOBAL_BASE_ROWS_CACHE[cache_key] = (
+                time.monotonic() + GLOBAL_BASE_ROWS_CACHE_TTL_SECONDS,
+                self.bq,
+                base_rows,
+            )
+            return base_rows
+
+    def global_base_dataset(self) -> dict:
+        return {
+            "dataset": {
+                "columns": GLOBAL_SOURCE_COLUMNS,
+                "rows": [list(row) for row in self._global_base_rows()],
+            },
+        }
+
+    def _global_scope_rows(self, scope: str) -> list[tuple]:
+        _global_scope_condition(scope)
+        if scope == "all":
+            return list(self._global_base_rows())
+        country_index = GLOBAL_SOURCE_INDEX["Pais"]
+        return [row for row in self._global_base_rows() if row[country_index] == scope]
+
+    @staticmethod
+    def _global_charts_from_rows(rows: list[tuple]) -> dict:
+        seller_index = GLOBAL_SOURCE_INDEX["src_id"]
+        charts = {dimension: {} for dimension in GLOBAL_CHART_DIMENSIONS}
+        for row in rows:
+            seller = row[seller_index]
+            for dimension, column in GLOBAL_CHART_DIMENSIONS.items():
+                raw_value = row[GLOBAL_SOURCE_INDEX[column]]
+                value = NULL_OPTION if raw_value is None else str(raw_value)
+                group = charts[dimension].setdefault(value, [set(), 0])
+                if seller is not None:
+                    group[0].add(seller)
+                group[1] += 1
+
+        result = {dimension: [] for dimension in GLOBAL_CHART_DIMENSIONS}
+        for dimension, groups in charts.items():
+            items = [
+                {"value": value, "sellers": len(sellers), "contacts": contacts}
+                for value, (sellers, contacts) in groups.items()
+            ]
+            total_sellers = sum(item["sellers"] for item in items)
+            total_contacts = sum(item["contacts"] for item in items)
+            for item in items:
+                item["pctSellers"] = item["sellers"] * 100 / total_sellers if total_sellers else 0
+                item["pctContacts"] = item["contacts"] * 100 / total_contacts if total_contacts else 0
+            result[dimension] = sorted(
+                items, key=lambda item: (-item["sellers"], -item["contacts"], item["value"]),
+            )
+        return result
+
+    @staticmethod
+    def _global_facets_from_rows(
+        rows: list[tuple], filters: dict[str, list[str]],
+    ) -> dict:
+        seller_index = GLOBAL_SOURCE_INDEX["src_id"]
+        facets = {key: {} for key in FILTER_COLUMNS}
+        for key in FILTER_COLUMNS:
+            groups = facets[key]
+            for row in rows:
+                seller = row[seller_index]
+                if seller is None or not _global_row_matches(row, filters, omit_key=key):
+                    continue
+                value = _global_row_category(key, row)
+                groups.setdefault(value, set()).add(seller)
+            facets[key] = [
+                {"value": value, "sellers": len(sellers)}
+                for value, sellers in sorted(groups.items())
+            ]
+        return facets
+
+    def _global_summary_from_rows(
+        self, scope_rows: list[tuple], filtered_rows: list[tuple],
+        filters: dict[str, list[str]],
+    ) -> dict:
+        seller_index = GLOBAL_SOURCE_INDEX["src_id"]
+        base_sellers = _global_row_sellers(scope_rows)
+        base_sellers_with_contact = {
+            row[seller_index] for row in scope_rows
+            if row[seller_index] is not None and _global_row_has_contact(row)
+        }
+        seller_counts = Counter(
+            row[seller_index] for row in scope_rows if row[seller_index] is not None
+        )
+        stages = []
+        remaining_rows = scope_rows
+        active_filters = [(key, FILTER_COLUMNS[key][1]) for key in FILTER_COLUMNS if key in filters]
+        for key, label in active_filters:
+            before_sellers = _global_row_sellers(remaining_rows)
+            before_contacts = len(remaining_rows)
+            remaining_rows = [
+                row for row in remaining_rows
+                if _global_row_matches(row, {key: filters[key]})
+            ]
+            remaining_sellers = _global_row_sellers(remaining_rows)
+            stages.append({
+                "rule": key,
+                "label": label,
+                "before_sellers": len(before_sellers),
+                "remaining_sellers": len(remaining_sellers),
+                "excluded_sellers": len(before_sellers - remaining_sellers),
+                "variation_percent": round(
+                    (len(remaining_sellers) - len(before_sellers)) * 100 / len(before_sellers), 2,
+                ) if before_sellers else None,
+                "before_contacts": before_contacts,
+                "remaining_contacts": len(remaining_rows),
+                "excluded_contacts": before_contacts - len(remaining_rows),
+            })
+
+        eligible_sellers = _global_row_sellers(filtered_rows)
+        final_rows = [row for row in filtered_rows if _global_row_has_contact(row)]
+        final_sellers_with_contact = _global_row_sellers(final_rows)
+        filtered_contacts = len(filtered_rows)
+        final_contacts = len(final_rows)
+        stages.append({
+            "rule": "contact_channel",
+            "label": "Sin canal de contacto",
+            "before_sellers": len(eligible_sellers),
+            "remaining_sellers": len(final_sellers_with_contact),
+            "excluded_sellers": len(eligible_sellers - final_sellers_with_contact),
+            "variation_percent": round(
+                (len(final_sellers_with_contact) - len(eligible_sellers)) * 100 / len(eligible_sellers), 2,
+            ) if eligible_sellers else None,
+            "before_contacts": filtered_contacts,
+            "remaining_contacts": final_contacts,
+            "excluded_contacts": filtered_contacts - final_contacts,
+        })
+        base_sellers_count = len(base_sellers)
+        eligible_sellers_count = len(eligible_sellers)
+        reconciled = (
+            0 <= eligible_sellers_count <= base_sellers_count
+            and 0 <= filtered_contacts <= len(scope_rows)
+            and 0 <= final_contacts <= filtered_contacts
+            and 0 <= len(final_sellers_with_contact) <= eligible_sellers_count
+            and 0 <= len(base_sellers_with_contact) <= base_sellers_count
+            and all(
+                0 <= stage["remaining_sellers"] <= stage["before_sellers"]
+                and 0 <= stage["remaining_contacts"] <= stage["before_contacts"]
+                for stage in stages
+            )
+        )
+        metrics = {
+            "foundSellers": base_sellers_count,
+            "baseContacts": len(scope_rows),
+            "eligibleSellers": eligible_sellers_count,
+            "excludedSellers": base_sellers_count - eligible_sellers_count,
+            "filteredContacts": filtered_contacts,
+            "finalContacts": final_contacts,
+            "sellersWithoutContact": base_sellers_count - len(base_sellers_with_contact),
+            "sellersWithMultipleContacts": sum(count > 1 for count in seller_counts.values()),
+            "reconciled": reconciled,
+        }
+        return {
+            "metrics": metrics,
+            "stages": stages,
+            "charts": self._global_charts_from_rows(filtered_rows),
+            "facets": self._global_facets_from_rows(scope_rows, filters),
+        }
+
+    def global_dataset(self, scope: str, filters: dict, page: int = 1) -> dict:
+        normalized_filters = _normalize_global_filters(filters)
+        filter_key = tuple(
+            (key, tuple(normalized_filters[key]))
+            for key in FILTER_COLUMNS if key in normalized_filters
+        )
+        summary_key = ("global-summary", scope, filter_key)
+        summary = _global_cache_get(summary_key)
+        page_key = ("global-page", scope, filter_key, page)
+        page_rows = _global_cache_get(page_key)
+        if summary is None or page_rows is None:
+            with ThreadPoolExecutor(max_workers=4) as executor:
+                summary_future = (
+                    executor.submit(self._global_summary, scope, normalized_filters, executor)
+                    if summary is None else None
+                )
+                page_future = (
+                    executor.submit(self._global_page, scope, normalized_filters, page)
+                    if page_rows is None else None
+                )
+                if summary_future:
+                    summary = summary_future.result()
+                    _global_cache_set(summary_key, summary)
+                if page_future:
+                    page_rows = page_future.result()
+                    _global_cache_set(page_key, page_rows)
+
+        total_rows = summary["metrics"]["filteredContacts"]
+        return {
+            **summary,
+            "scope": scope,
+            "columns": GLOBAL_AUDIENCE_COLUMNS,
+            "rows": page_rows,
+            "pagination": {
+                "page": page,
+                "page_size": GLOBAL_PAGE_SIZE,
+                "total_rows": total_rows,
+                "total_sellers": summary["metrics"]["eligibleSellers"],
+                "total_pages": (total_rows + GLOBAL_PAGE_SIZE - 1) // GLOBAL_PAGE_SIZE,
+            },
+        }
+
+    def _global_summary(
+        self, scope: str, filters: dict[str, list[str]], executor=None,
+    ) -> dict:
+        if executor is None:
+            with ThreadPoolExecutor(max_workers=3) as query_executor:
+                return self._global_summary(scope, filters, query_executor)
+
+        charts_future = executor.submit(self._global_chart_data, scope, filters)
+        facets_future = executor.submit(self._global_facets, scope, filters)
+        scope_condition, scope_params = _global_scope_condition(scope)
+        filter_conditions, filter_params = _global_filter_conditions(filters)
+        all_filters = " AND ".join(f"({condition})" for condition in filter_conditions) or "TRUE"
+        channel_condition = (
+            "(COALESCE(CAST(email AS STRING), '') != '' "
+            "OR COALESCE(CAST(phone AS STRING), '') != '')"
+        )
+        table = f"`{CONTACTS_TABLE}`"
+        stage_expressions = []
+        active_filters = [(key, FILTER_COLUMNS[key][1]) for key in FILTER_COLUMNS if key in filters]
+        previous_conditions = []
+        for index, (key, _label) in enumerate(active_filters):
+            before = " AND ".join(f"({condition})" for condition in previous_conditions) or "TRUE"
+            current, _ = _global_filter_conditions({key: filters[key]})
+            previous_conditions.extend(current)
+            after = " AND ".join(f"({condition})" for condition in previous_conditions) or "TRUE"
+            stage_expressions.extend([
+                f"COUNT(DISTINCT IF({before}, src_id, NULL)) AS stage_{index}_before_sellers",
+                f"COUNT(DISTINCT IF({after}, src_id, NULL)) AS stage_{index}_remaining_sellers",
+                f"COUNTIF({before}) AS stage_{index}_before_contacts",
+                f"COUNTIF({after}) AS stage_{index}_remaining_contacts",
+            ])
+
+        select_fields = [
+            "COUNT(*) AS base_contacts",
+            "COUNT(DISTINCT src_id) AS base_sellers",
+            f"COUNT(DISTINCT IF({channel_condition}, src_id, NULL)) AS base_sellers_with_contact",
+            f"COUNTIF({all_filters}) AS filtered_contacts",
+            f"COUNT(DISTINCT IF({all_filters}, src_id, NULL)) AS eligible_sellers",
+            f"COUNTIF(({all_filters}) AND {channel_condition}) AS final_contacts",
+            f"COUNT(DISTINCT IF(({all_filters}) AND {channel_condition}, src_id, NULL)) AS final_sellers_with_contact",
+            "(SELECT COUNT(*) FROM ("
+            f"SELECT src_id FROM {table} WHERE ({scope_condition}) AND src_id IS NOT NULL "
+            "GROUP BY src_id HAVING COUNT(*) > 1"
+            ")) AS sellers_with_multiple_contacts",
+            *stage_expressions,
+        ]
+        metrics_rows = self.bq.query(
+            f"SELECT {', '.join(select_fields)} FROM {table} WHERE ({scope_condition})",
+            params=_dedupe_query_params(scope_params + filter_params),
+            timeout_s=120,
+        )
+        row = metrics_rows[0] if metrics_rows else {}
+        base_sellers = int(row.get("base_sellers") or 0)
+        eligible_sellers = int(row.get("eligible_sellers") or 0)
+        filtered_contacts = int(row.get("filtered_contacts") or 0)
+        final_contacts = int(row.get("final_contacts") or 0)
+        stages = []
+        for index, (key, label) in enumerate(active_filters):
+            before_sellers = int(row.get(f"stage_{index}_before_sellers") or 0)
+            remaining_sellers = int(row.get(f"stage_{index}_remaining_sellers") or 0)
+            before_contacts = int(row.get(f"stage_{index}_before_contacts") or 0)
+            remaining_contacts = int(row.get(f"stage_{index}_remaining_contacts") or 0)
+            stages.append({
+                "rule": key,
+                "label": label,
+                "before_sellers": before_sellers,
+                "remaining_sellers": remaining_sellers,
+                "excluded_sellers": before_sellers - remaining_sellers,
+                "variation_percent": round(
+                    (remaining_sellers - before_sellers) * 100 / before_sellers, 2
+                ) if before_sellers else None,
+                "before_contacts": before_contacts,
+                "remaining_contacts": remaining_contacts,
+                "excluded_contacts": before_contacts - remaining_contacts,
+            })
+            if index + 1 < len(active_filters):
+                next_index = index + 1
+                row[f"stage_{next_index}_before_sellers"] = remaining_sellers
+                row[f"stage_{next_index}_before_contacts"] = remaining_contacts
+
+        filtered_sellers_with_contact = int(row.get("final_sellers_with_contact") or 0)
+        base_contacts = int(row.get("base_contacts") or 0)
+        final_sellers_with_contact = filtered_sellers_with_contact
+        base_sellers_with_contact = int(row.get("base_sellers_with_contact") or 0)
+        reconciled = (
+            0 <= eligible_sellers <= base_sellers
+            and 0 <= filtered_contacts <= base_contacts
+            and 0 <= final_contacts <= filtered_contacts
+            and 0 <= final_sellers_with_contact <= eligible_sellers
+            and 0 <= base_sellers_with_contact <= base_sellers
+            and all(
+                0 <= stage["remaining_sellers"] <= stage["before_sellers"]
+                and 0 <= stage["remaining_contacts"] <= stage["before_contacts"]
+                for stage in stages
+            )
+        )
+        stages.append({
+            "rule": "contact_channel",
+            "label": "Sin canal de contacto",
+            "before_sellers": eligible_sellers,
+            "remaining_sellers": filtered_sellers_with_contact,
+            "excluded_sellers": eligible_sellers - filtered_sellers_with_contact,
+            "variation_percent": round(
+                (filtered_sellers_with_contact - eligible_sellers) * 100 / eligible_sellers, 2
+            ) if eligible_sellers else None,
+            "before_contacts": filtered_contacts,
+            "remaining_contacts": final_contacts,
+            "excluded_contacts": filtered_contacts - final_contacts,
+        })
+
+        charts = charts_future.result()
+        facets = facets_future.result()
+        metrics = {
+            "foundSellers": base_sellers,
+            "baseContacts": base_contacts,
+            "eligibleSellers": eligible_sellers,
+            "excludedSellers": base_sellers - eligible_sellers,
+            "filteredContacts": filtered_contacts,
+            "finalContacts": final_contacts,
+            "sellersWithoutContact": base_sellers - int(row.get("base_sellers_with_contact") or 0),
+            "sellersWithMultipleContacts": int(row.get("sellers_with_multiple_contacts") or 0),
+            "reconciled": reconciled,
+        }
+        return {"metrics": metrics, "stages": stages, "charts": charts, "facets": facets}
+
+    def _global_chart_data(self, scope: str, filters: dict[str, list[str]]) -> dict:
+        table = f"`{CONTACTS_TABLE}`"
+        where, params = _global_where(scope, filters)
+        columns = list(GLOBAL_CHART_DIMENSIONS.values())
+        dimension_case = "CASE " + " ".join(
+            f"WHEN GROUPING({column}) = 0 THEN '{dimension}'"
+            for dimension, column in GLOBAL_CHART_DIMENSIONS.items()
+        ) + " END"
+        value_case = "CASE " + " ".join(
+            f"WHEN GROUPING({column}) = 0 THEN COALESCE(CAST({column} AS STRING), '{NULL_OPTION}')"
+            for column in columns
+        ) + " END"
+        grouping_sets = ", ".join(f"({column})" for column in columns)
+        rows = self.bq.query(
+            f"SELECT {dimension_case} AS dimension, {value_case} AS value, "
+            f"COUNT(DISTINCT src_id) AS sellers, COUNT(*) AS contacts FROM {table} "
+            f"WHERE {where} GROUP BY GROUPING SETS ({grouping_sets})",
+            params=params, timeout_s=120,
+        )
+        charts = {dimension: [] for dimension in GLOBAL_CHART_DIMENSIONS}
+        for item in rows:
+            dimension = item["dimension"]
+            charts[dimension].append({
+                "value": item["value"],
+                "sellers": int(item["sellers"] or 0),
+                "contacts": int(item["contacts"] or 0),
+            })
+        for items in charts.values():
+            total_sellers = sum(item["sellers"] for item in items)
+            total_contacts = sum(item["contacts"] for item in items)
+            for item in items:
+                item["pctSellers"] = item["sellers"] * 100 / total_sellers if total_sellers else 0
+                item["pctContacts"] = item["contacts"] * 100 / total_contacts if total_contacts else 0
+            items.sort(key=lambda item: (-item["sellers"], -item["contacts"]))
+        return charts
+
+    def _global_facets(self, scope: str, filters: dict[str, list[str]]) -> dict:
+        table = f"`{CONTACTS_TABLE}`"
+        scope_condition, query_params = _global_scope_condition(scope)
+        facet_structs = []
+        for key in FILTER_COLUMNS:
+            conditions, params = _global_filter_conditions(filters, omit_key=key)
+            query_params.extend(params)
+            condition = " AND ".join(f"({item})" for item in conditions) or "TRUE"
+            facet_structs.append(
+                f"STRUCT('{key}' AS dimension, {_global_category_sql(key)} AS value, "
+                f"({condition}) AS included)"
+            )
+        rows = self.bq.query(
+            "SELECT facet.dimension, facet.value, COUNT(DISTINCT src_id) AS sellers "
+            f"FROM {table} CROSS JOIN UNNEST([{', '.join(facet_structs)}]) AS facet "
+            f"WHERE ({scope_condition}) AND src_id IS NOT NULL AND facet.included "
+            "GROUP BY facet.dimension, facet.value",
+            params=_dedupe_query_params(query_params), timeout_s=120,
+        )
+        facets = {key: [] for key in FILTER_COLUMNS}
+        for item in rows:
+            facets[item["dimension"]].append({
+                "value": item["value"], "sellers": int(item["sellers"] or 0),
+            })
+        return facets
+
+    def _global_page(self, scope: str, filters: dict[str, list[str]], page: int) -> list[dict]:
+        table = f"`{CONTACTS_TABLE}`"
+        where, params = _global_where(scope, filters)
+        sort_columns = [
+            "Pais", "src_id", "contacto", "email", "phone", "Nombre", "Rut",
+            "tipo_seller", "desuscritos_mc", "mc_held_status",
+        ]
+        query_params = params + [
+            ScalarQueryParameter("limit", "INT64", GLOBAL_PAGE_SIZE),
+            ScalarQueryParameter("offset", "INT64", (page - 1) * GLOBAL_PAGE_SIZE),
+        ]
+        return self.bq.query(
+            f"SELECT {', '.join(GLOBAL_AUDIENCE_COLUMNS)} FROM {table} "
+            f"WHERE {where} ORDER BY {', '.join(sort_columns)} LIMIT @limit OFFSET @offset",
+            params=query_params, timeout_s=60,
+        )
+
     def preview(self, raw_input: str, search_type: str, filters: dict,
                 _source_rows: list[dict] | None = None) -> dict:
         parsed = parse_trace_input(raw_input, search_type)
@@ -517,6 +1075,70 @@ class TraceService:
             source_rows, filters,
         )
         rows = [row for row in rows if row.get("email") or row.get("phone")]
+        csv_content, filename = self._record_audience_export(
+            rows=rows,
+            template=template,
+            user_email=user_email,
+            search_type=search_type,
+            initial_sellers=preview["input"]["valid_unique"],
+            found_sellers=preview["matching"]["found_sellers"],
+            final_sellers=preview["result"]["eligible_sellers"],
+            filters=filters,
+            exclusions=preview["stages"],
+            warnings=preview["alerts"],
+        )
+        return csv_content, filename, preview
+
+    def global_export(self, scope: str, filters: dict, template: str,
+                      confirm_filters: bool, user_email: str) -> tuple[str, str]:
+        if not template.strip():
+            raise ValueError("El nombre del template es obligatorio.")
+        if not confirm_filters:
+            raise PermissionError("Confirma explícitamente los filtros antes de descargar.")
+
+        normalized_filters = _normalize_global_filters(filters)
+        scope_rows = self._global_scope_rows(scope)
+        filtered_rows = [
+            row for row in scope_rows if _global_row_matches(row, normalized_filters)
+        ]
+        summary = self._global_summary_from_rows(scope_rows, filtered_rows, normalized_filters)
+        metrics = summary["metrics"]
+        if not metrics["reconciled"] or metrics["finalContacts"] == 0:
+            raise ValueError("La audiencia global no cumple las validaciones para descargar.")
+
+        rows = [
+            {column: row[index] for index, column in enumerate(GLOBAL_SOURCE_COLUMNS)}
+            for row in filtered_rows if _global_row_has_contact(row)
+        ]
+        rows.sort(key=lambda row: tuple(
+            str(row.get(column) or "")
+            for column in ("Pais", "src_id", "contacto", "email", "phone", "Nombre", "Rut")
+        ))
+        if len(rows) != metrics["finalContacts"]:
+            raise RuntimeError("Los contactos cambiaron durante la descarga; vuelve a consultar.")
+
+        filters_for_history = {"global_scope": [scope], **normalized_filters}
+        return self._record_audience_export(
+            rows=rows,
+            template=template,
+            user_email=user_email,
+            search_type="global",
+            initial_sellers=metrics["foundSellers"],
+            found_sellers=metrics["foundSellers"],
+            final_sellers=metrics["eligibleSellers"],
+            filters=filters_for_history,
+            exclusions=summary["stages"],
+            warnings=[],
+        )
+
+    def _record_audience_export(self, rows: list[dict], template: str, user_email: str,
+                                search_type: str, initial_sellers: int,
+                                found_sellers: int, final_sellers: int,
+                                filters: dict, exclusions: list, warnings: list) -> tuple[str, str]:
+        table_id = self._checked_table_id(self.audit_table_id)
+        members_table_id = self._checked_table_id(
+            self.members_table_id, setting_name="TRACE_AUDIENCE_MEMBERS_TABLE",
+        )
         buffer = io.StringIO(newline="")
         writer = csv.writer(buffer, lineterminator="\n")
         writer.writerow(["email", "seller_id", "phone"])
@@ -557,13 +1179,13 @@ class TraceService:
             "created_by": user_email,
             "template": template.strip(),
             "search_type": search_type,
-            "initial_sellers": preview["input"]["valid_unique"],
-            "found_sellers": preview["matching"]["found_sellers"],
-            "final_sellers": preview["result"]["eligible_sellers"],
+            "initial_sellers": initial_sellers,
+            "found_sellers": found_sellers,
+            "final_sellers": final_sellers,
             "final_contacts": len(rows),
             "filters_json": json.dumps(filters, ensure_ascii=False),
-            "exclusions_json": json.dumps(preview["stages"], ensure_ascii=False),
-            "warnings_json": json.dumps(preview["alerts"], ensure_ascii=False),
+            "exclusions_json": json.dumps(exclusions, ensure_ascii=False),
+            "warnings_json": json.dumps(warnings, ensure_ascii=False),
             "export_file_name": filename,
             "status": "EXPORTED",
         }
@@ -592,7 +1214,7 @@ class TraceService:
             "Trace audience export completed: audience_id=%s sellers=%d contacts=%d",
             audience_id, audit["final_sellers"], audit["final_contacts"],
         )
-        return buffer.getvalue(), filename, preview
+        return buffer.getvalue(), filename
 
     @staticmethod
     def _send_filters(template: str, seller_id: str | None, status: str | None,

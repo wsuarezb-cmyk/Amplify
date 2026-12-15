@@ -68,12 +68,37 @@ snapshot anterior genera alerta.
 
 ## Contratos de Trace
 
+- `GET /api/trace/audiences/global/dataset`: carga la base completa al entrar en Consulta global.
+  El backend la mantiene en memoria de proceso por 24 horas; filtros, métricas, gráficos y páginas
+  se calculan en el navegador hasta recargar o cerrar la página.
 - `POST /api/trace/audiences/preview`: preview, filtros, conteos por etapa y alertas.
 - `POST /api/trace/audiences/export`: exige template y confirmación de filtros; atribuye el registro
   de historial al usuario autenticado, no a un email enviado por el frontend.
+- `POST /api/trace/audiences/global/export`: descarga los filtros vigentes con el mismo formato CSV;
+  reutiliza la base cacheada, exige template y confirmación, y registra el historial como `global`.
 - `GET /api/trace/sends/summary` y `/api/trace/sends/detail`: resumen y detalle paginado por template.
 - `GET /api/trace/audiences/history`: búsqueda paginada del historial.
 - `GET /api/trace/contacts/daily-volume`: estado de la base contra los snapshots disponibles.
+
+### Alertas de conciliación a Teams
+
+`POST /api/trace/send-alerts/{reconciliation_id}/notify-teams` requiere `country_channel` con
+uno de estos códigos: `CL`, `PE` o `CO`. El backend selecciona exclusivamente el webhook del país:
+
+- `CL` → `TRACE_TEAMS_ALERT_WEBHOOK_URL_CL`
+- `PE` → `TRACE_TEAMS_ALERT_WEBHOOK_URL_PE`
+- `CO` → `TRACE_TEAMS_ALERT_WEBHOOK_URL_CO`
+
+Configura solo URLs de trigger rotadas en `backend/.env` (ignorado por Git) o en Secret Manager.
+No pongas URLs ni firmas en frontend, pruebas, logs o archivos versionados. La variable heredada
+`TRACE_TEAMS_ALERT_WEBHOOK_URL` no es fallback: si falta la configuración del país seleccionado,
+la API falla de forma segura sin enviar al otro canal. La lista de dominios autorizados y el máximo
+de destinatarios siguen controlados por `TRACE_TEAMS_ALLOWED_EMAIL_DOMAINS` y
+`TRACE_TEAMS_MAX_RECIPIENTS`.
+
+La notificación conserva la Adaptive Card y las menciones por destinatario; no envía adjuntos.
+Antes de una prueba real, confirma que cada trigger rotado corresponde al país esperado y valida
+con el responsable de Power Automate cuál es la respuesta HTTP que confirma que el mensaje se publicó.
 
 El CSV contiene exactamente `email,seller_id,phone`, en ese orden. Las categorías nulas se
 representan en la interfaz como `Sin dato`; `flag_or_0_3m` no es un filtro V1. La regla de exclusión

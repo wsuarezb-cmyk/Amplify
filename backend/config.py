@@ -80,7 +80,9 @@ class Settings(BaseSettings):
     TRACE_AUDIENCE_MEMBERS_TABLE: str = "bi-fcom-drmb-sell-in-sbx.crm_sellers.trace_audience_members"
     TRACE_SEND_RECONCILIATION_HISTORY_TABLE: str = "bi-fcom-drmb-sell-in-sbx.crm_sellers.trace_send_reconciliation_history"
     TRACE_SEND_ALERT_MAX_BYTES: int = Field(default=10 * 1024 * 1024, ge=1024, le=31 * 1024 * 1024)
-    TRACE_TEAMS_ALERT_WEBHOOK_URL: str = ""
+    TRACE_TEAMS_ALERT_WEBHOOK_URL_CL: str = ""
+    TRACE_TEAMS_ALERT_WEBHOOK_URL_PE: str = ""
+    TRACE_TEAMS_ALERT_WEBHOOK_URL_CO: str = ""
     TRACE_TEAMS_ALLOWED_EMAIL_DOMAINS: str = ""
     TRACE_TEAMS_MAX_RECIPIENTS: int = Field(default=20, ge=1, le=20)
     TRACE_TEAMS_TIMEOUT_SECONDS: int = Field(default=15, ge=1, le=60)

@@ -14,6 +14,11 @@ logger = logging.getLogger(__name__)
 
 _EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$")
 _DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
+WEBHOOK_SETTING_BY_COUNTRY = {
+    "CL": "TRACE_TEAMS_ALERT_WEBHOOK_URL_CL",
+    "PE": "TRACE_TEAMS_ALERT_WEBHOOK_URL_PE",
+    "CO": "TRACE_TEAMS_ALERT_WEBHOOK_URL_CO",
+}
 
 
 class _NoRedirectHandler(HTTPRedirectHandler):
@@ -148,7 +153,10 @@ class TeamsNotificationService:
             raise TeamsNotificationError("La notificación por Teams no está configurada.")
 
     def notify(self, reconciliation: dict, recipients: list[str], requested_by: str,
-               directory_names: dict[str, str] | None = None) -> dict:
+               directory_names: dict[str, str] | None = None,
+               *, country_channel: str) -> dict:
+        if country_channel not in WEBHOOK_SETTING_BY_COUNTRY:
+            raise TeamsNotificationError("Selecciona un canal de Teams válido.")
         self.validate_configuration()
         normalized = normalize_recipients(
             recipients, self.allowed_domains, self.max_recipients,
@@ -166,23 +174,26 @@ class TeamsNotificationService:
                 pass
         except (HTTPError, URLError, TimeoutError, OSError):
             logger.warning(
-                "Trace Teams notification failed: reconciliation_id=%s recipient_count=%d request_id=%s",
-                reconciliation["reconciliation_id"], len(normalized), request_id,
+                "Trace Teams notification failed: reconciliation_id=%s country_channel=%s recipient_count=%d request_id=%s",
+                reconciliation["reconciliation_id"], country_channel, len(normalized), request_id,
             )
             raise TeamsNotificationError(
                 "No fue posible enviar la notificación. Intenta nuevamente."
             ) from None
 
         logger.info(
-            "Trace Teams notification accepted by Power Automate: reconciliation_id=%s recipient_count=%d request_id=%s",
-            reconciliation["reconciliation_id"], len(normalized), request_id,
+            "Trace Teams notification accepted by Power Automate: reconciliation_id=%s country_channel=%s recipient_count=%d request_id=%s",
+            reconciliation["reconciliation_id"], country_channel, len(normalized), request_id,
         )
         return {"status": "accepted", "request_id": request_id}
 
 
-def service_from_settings(settings) -> TeamsNotificationService:
+def service_from_settings(settings, country_channel: str) -> TeamsNotificationService:
+    setting_name = WEBHOOK_SETTING_BY_COUNTRY.get(country_channel)
+    if not setting_name:
+        raise TeamsNotificationError("Selecciona un canal de Teams válido.")
     return TeamsNotificationService(
-        webhook_url=settings.TRACE_TEAMS_ALERT_WEBHOOK_URL,
+        webhook_url=getattr(settings, setting_name, ""),
         allowed_domains=settings.TRACE_TEAMS_ALLOWED_EMAIL_DOMAINS,
         max_recipients=settings.TRACE_TEAMS_MAX_RECIPIENTS,
         timeout_seconds=settings.TRACE_TEAMS_TIMEOUT_SECONDS,

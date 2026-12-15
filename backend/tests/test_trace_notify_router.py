@@ -3,6 +3,7 @@ from uuid import UUID
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from backend.models.auth import UserContext
 from backend.models.trace import TraceTeamsNotifyRequest
@@ -26,7 +27,7 @@ def test_notify_teams_returns_404_for_unknown_reconciliation():
     with pytest.raises(HTTPException) as error:
         trace.notify_send_reconciliation_teams(
             UUID("d665a3ec-adc1-43c6-b2f4-dbd35697f3ea"),
-            TraceTeamsNotifyRequest(recipients=["ana@falabella.com"]), service, user,
+            TraceTeamsNotifyRequest(recipients=["ana@falabella.com"], country_channel="CL"), service, user,
         )
 
     assert error.value.status_code == 404
@@ -47,10 +48,11 @@ def test_notify_teams_uses_persisted_reconciliation_and_authenticated_user(monke
         def validate_configuration(self):
             pass
 
-        def notify(self, actual_reconciliation, recipients, requested_by, directory_names):
+        def notify(self, actual_reconciliation, recipients, requested_by, directory_names, *, country_channel):
             captured.update({
                 "reconciliation": actual_reconciliation, "recipients": recipients,
                 "requested_by": requested_by, "directory_names": directory_names,
+                "country_channel": country_channel,
             })
             return {"status": "accepted", "request_id": "request-1"}
 
@@ -58,12 +60,15 @@ def test_notify_teams_uses_persisted_reconciliation_and_authenticated_user(monke
         TRACE_TEAMS_ALLOWED_EMAIL_DOMAINS="falabella.com",
         TRACE_TEAMS_MAX_RECIPIENTS=20,
     ))
-    monkeypatch.setattr(trace, "get_teams_notification_service", lambda _settings: NotificationService())
+    monkeypatch.setattr(
+        trace, "get_teams_notification_service",
+        lambda _settings, _country: NotificationService(),
+    )
     monkeypatch.setattr(trace, "get_display_names_by_email", lambda _bq, _emails: {"ana@falabella.com": "Ana"})
 
     result = trace.notify_send_reconciliation_teams(
         UUID("d665a3ec-adc1-43c6-b2f4-dbd35697f3ea"),
-        TraceTeamsNotifyRequest(recipients=[" ANA@Falabella.com "]), service, user,
+        TraceTeamsNotifyRequest(recipients=[" ANA@Falabella.com "], country_channel="PE"), service, user,
     )
 
     assert result["status"] == "accepted"
@@ -71,3 +76,18 @@ def test_notify_teams_uses_persisted_reconciliation_and_authenticated_user(monke
     assert captured["recipients"] == ["ana@falabella.com"]
     assert captured["requested_by"] == "operator@falabella.com"
     assert captured["directory_names"] == {"ana@falabella.com": "Ana"}
+    assert captured["country_channel"] == "PE"
+
+
+def test_notify_request_requires_a_supported_country_channel():
+    with pytest.raises(ValidationError):
+        TraceTeamsNotifyRequest(recipients=["ana@falabella.com"])
+    with pytest.raises(ValidationError):
+        TraceTeamsNotifyRequest(recipients=["ana@falabella.com"], country_channel="AR")
+
+
+def test_global_audience_dataset_route_returns_the_service_dataset():
+    expected = {"dataset": {"columns": ["src_id"], "rows": [["S1"]]}}
+    service = SimpleNamespace(global_base_dataset=lambda: expected)
+
+    assert trace.global_audience_dataset(service) == expected

@@ -325,6 +325,10 @@ export function loadTraceAudienceDataset(body) {
   return api.post('/api/trace/audiences/dataset', body);
 }
 
+export function loadGlobalTraceAudience() {
+  return api.get('/api/trace/audiences/global/dataset');
+}
+
 export async function exportTraceAudience(body) {
   const response = await fetch('/api/trace/audiences/export', {
     method: 'POST',
@@ -338,6 +342,22 @@ export async function exportTraceAudience(body) {
   }
   const filename = (response.headers.get('Content-Disposition') ?? '')
     .match(/filename="([^"]+)"/)?.[1] ?? 'trace_audience.csv';
+  return { blob: await response.blob(), filename };
+}
+
+export async function exportGlobalTraceAudience(body) {
+  const response = await fetch('/api/trace/audiences/global/export', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`;
+    try { detail = formatErrorDetail((await response.json()).detail, detail); } catch { /* no-JSON */ }
+    throw new Error(detail);
+  }
+  const filename = (response.headers.get('Content-Disposition') ?? '')
+    .match(/filename="([^"]+)"/)?.[1] ?? 'trace_audience_global.csv';
   return { blob: await response.blob(), filename };
 }
 
@@ -407,10 +427,10 @@ export function reconcileTraceSendCsv(file, audienceId, emailColumn, allowDuplic
   });
 }
 
-export function sendTraceTeamsNotification(reconciliationId, recipients) {
+export function sendTraceTeamsNotification(reconciliationId, recipients, countryChannel) {
   return api.post(
     `/api/trace/send-alerts/${encodeURIComponent(reconciliationId)}/notify-teams`,
-    { recipients },
+    { recipients, country_channel: countryChannel },
   );
 }
 

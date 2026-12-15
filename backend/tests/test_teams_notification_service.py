@@ -1,12 +1,13 @@
 import json
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from urllib.error import URLError
 
 import pytest
 
 from backend.services.teams_notification_service import (
     TeamsNotificationError, TeamsNotificationService, build_teams_payload,
-    normalize_recipients,
+    normalize_recipients, service_from_settings,
 )
 
 
@@ -84,6 +85,7 @@ def test_build_payload_has_mentions_and_send_result_summary():
 
 
 def test_notify_posts_card_to_https_webhook_and_does_not_log_secret_or_recipients(caplog):
+    caplog.set_level("INFO", logger="backend.services.teams_notification_service")
     calls = []
 
     class Response:
@@ -101,7 +103,10 @@ def test_notify_posts_card_to_https_webhook_and_does_not_log_secret_or_recipient
         "https://flow.example.test/trigger?sig=private",
         "falabella.com", opener=opener,
     )
-    result = service.notify(reconciliation(), ["ana@falabella.com"], "operator@falabella.com")
+    result = service.notify(
+        reconciliation(), ["ana@falabella.com"], "operator@falabella.com",
+        country_channel="CL",
+    )
     request, timeout = calls[0]
     body = json.loads(request.data)
 
@@ -112,13 +117,17 @@ def test_notify_posts_card_to_https_webhook_and_does_not_log_secret_or_recipient
     assert result["status"] == "accepted"
     assert "sig=private" not in caplog.text
     assert "ana@falabella.com" not in caplog.text
+    assert "country_channel=CL" in caplog.text
 
 
 def test_notify_rejects_missing_or_non_https_webhook_without_posting():
     for webhook_url in ["", "http://flow.example.test/trigger", "https://["]:
         service = TeamsNotificationService(webhook_url, "falabella.com")
         with pytest.raises(TeamsNotificationError, match="no está configurada"):
-            service.notify(reconciliation(), ["ana@falabella.com"], "operator@falabella.com")
+            service.notify(
+                reconciliation(), ["ana@falabella.com"], "operator@falabella.com",
+                country_channel="CL",
+            )
 
 
 def test_notify_converts_transport_errors_to_safe_message(caplog):
@@ -129,7 +138,10 @@ def test_notify_converts_transport_errors_to_safe_message(caplog):
         "https://flow.example.test/trigger?sig=private", "falabella.com", opener=opener,
     )
     with pytest.raises(TeamsNotificationError, match="Intenta nuevamente"):
-        service.notify(reconciliation(), ["ana@falabella.com"], "operator@falabella.com")
+        service.notify(
+            reconciliation(), ["ana@falabella.com"], "operator@falabella.com",
+            country_channel="CL",
+        )
 
     assert "sig=private" not in caplog.text
     assert "private response detail" not in caplog.text
@@ -153,7 +165,7 @@ def test_notify_uses_directory_names_and_falls_back_to_email_alias():
     service = TeamsNotificationService("https://flow.example.test/hook", "falabella.com", opener=opener)
     service.notify(
         reconciliation(), ["ana@falabella.com", "jose.perez@falabella.com"],
-        "operator@falabella.com", {"ana@falabella.com": "Ana María"},
+        "operator@falabella.com", {"ana@falabella.com": "Ana María"}, country_channel="CL",
     )
 
     mentions = payloads[0]["adaptive_card"]["msteams"]["entities"]
@@ -168,3 +180,49 @@ def test_mention_text_escapes_special_characters_in_directory_names():
     )
 
     assert payload["adaptive_card"]["msteams"]["entities"][0]["text"] == "<at>Ana &lt;Team&gt; &amp; Ops</at>"
+
+
+@pytest.mark.parametrize(("country", "expected_setting"), [
+    ("CL", "TRACE_TEAMS_ALERT_WEBHOOK_URL_CL"),
+    ("PE", "TRACE_TEAMS_ALERT_WEBHOOK_URL_PE"),
+    ("CO", "TRACE_TEAMS_ALERT_WEBHOOK_URL_CO"),
+])
+def test_service_from_settings_selects_only_the_country_webhook(country, expected_setting):
+    values = {
+        "TRACE_TEAMS_ALERT_WEBHOOK_URL_CL": "https://cl.example.test/hook",
+        "TRACE_TEAMS_ALERT_WEBHOOK_URL_PE": "https://pe.example.test/hook",
+        "TRACE_TEAMS_ALERT_WEBHOOK_URL_CO": "https://co.example.test/hook",
+        "TRACE_TEAMS_ALLOWED_EMAIL_DOMAINS": "falabella.com",
+        "TRACE_TEAMS_MAX_RECIPIENTS": 20,
+        "TRACE_TEAMS_TIMEOUT_SECONDS": 15,
+    }
+
+    service = service_from_settings(SimpleNamespace(**values), country)
+
+    assert service.webhook_url == values[expected_setting]
+
+
+def test_service_from_settings_does_not_fallback_when_country_webhook_is_missing():
+    settings = SimpleNamespace(
+        TRACE_TEAMS_ALERT_WEBHOOK_URL="https://legacy.example.test/hook",
+        TRACE_TEAMS_ALERT_WEBHOOK_URL_CL="https://cl.example.test/hook",
+        TRACE_TEAMS_ALERT_WEBHOOK_URL_PE="",
+        TRACE_TEAMS_ALERT_WEBHOOK_URL_CO="https://co.example.test/hook",
+        TRACE_TEAMS_ALLOWED_EMAIL_DOMAINS="falabella.com",
+        TRACE_TEAMS_MAX_RECIPIENTS=20,
+        TRACE_TEAMS_TIMEOUT_SECONDS=15,
+    )
+    service = service_from_settings(settings, "PE")
+    calls = []
+
+    def opener(request, timeout):
+        calls.append((request, timeout))
+
+    service.opener = opener
+
+    with pytest.raises(TeamsNotificationError, match="no está configurada"):
+        service.notify(
+            reconciliation(), ["ana@falabella.com"], "operator@falabella.com",
+            country_channel="PE",
+        )
+    assert calls == []

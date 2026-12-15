@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   ArrowDownloadRegular, ArrowTrendingRegular, CheckmarkCircleRegular,
   DismissCircleRegular, EyeRegular, PersonRegular,
@@ -11,6 +11,7 @@ import { Metric, number } from './traceCommon.jsx';
 
 const PAGE_SIZE = 50;
 const MAX_RECIPIENTS = 20;
+const TEAMS_CHANNELS = [['CL', 'Chile'], ['PE', 'Perú'], ['CO', 'Colombia']];
 const DETAIL_TABS = [
   ['missing', 'Ausentes'], ['present', 'Presentes'], ['unexpected', 'No esperados'],
   ['duplicates', 'Duplicados'], ['invalid', 'Inválidos'],
@@ -60,8 +61,11 @@ export default function TraceSendAlerts() {
   const [recipientDraft, setRecipientDraft] = useState('');
   const [recipients, setRecipients] = useState([]);
   const [recipientError, setRecipientError] = useState('');
+  const [countryChannel, setCountryChannel] = useState('');
   const [notificationLoading, setNotificationLoading] = useState(false);
   const [notificationFeedback, setNotificationFeedback] = useState(null);
+  const notificationInFlight = useRef(false);
+  const notificationSent = useRef(new Set());
 
   const addRecipients = text => {
     const result = addTraceAlertRecipients(recipients, text, MAX_RECIPIENTS);
@@ -95,6 +99,7 @@ export default function TraceSendAlerts() {
     setRecipients([]);
     setRecipientDraft('');
     setRecipientError('');
+    setCountryChannel('');
     setNotificationFeedback(null);
   };
 
@@ -118,14 +123,29 @@ export default function TraceSendAlerts() {
   };
 
   const sendNotification = async () => {
-    if (!result || !recipients.length || recipientError || notificationLoading) return;
+    if (!result || !countryChannel || !recipients.length || recipientError || notificationInFlight.current) return;
+    const normalizedRecipients = recipients.map(email => email.trim().toLowerCase());
+    const notificationKey = JSON.stringify([
+      result.reconciliation_id, countryChannel, [...normalizedRecipients].sort(),
+    ]);
+    if (notificationSent.current.has(notificationKey)) return;
+    notificationInFlight.current = true;
+    const channelName = TEAMS_CHANNELS.find(([code]) => code === countryChannel)?.[1];
+    if (!channelName || !window.confirm(
+      `Enviar alerta al canal de ${channelName} para ${recipients.length} destinatario${recipients.length === 1 ? '' : 's'}`,
+    )) {
+      notificationInFlight.current = false;
+      return;
+    }
     setNotificationLoading(true);
     setNotificationFeedback(null);
     try {
       await sendTraceTeamsNotification(
         result.reconciliation_id,
-        recipients.map(email => email.trim().toLowerCase()),
+        normalizedRecipients,
+        countryChannel,
       );
+      notificationSent.current.add(notificationKey);
       setNotificationFeedback({
         type: 'success',
         message: 'Mensaje enviado',
@@ -133,6 +153,7 @@ export default function TraceSendAlerts() {
     } catch (reason) {
       setNotificationFeedback({ type: 'error', message: 'Falló el envío' });
     } finally {
+      notificationInFlight.current = false;
       setNotificationLoading(false);
     }
   };
@@ -146,6 +167,7 @@ export default function TraceSendAlerts() {
       setResult(await reconcileTraceSendCsv(
         selectedFile, audience.audience_id, emailColumn, true,
       ));
+      setCountryChannel('');
       setActiveTab('missing');
       setPage(1);
       setDetailSearch('');
@@ -178,6 +200,14 @@ export default function TraceSendAlerts() {
     [EyeRegular, 'Contactos presentes', result.present_contacts, rateLabel(result.present_contacts, result.expected_contacts)],
     [DismissCircleRegular, 'Contactos ausentes', result.missing_contacts, rateLabel(result.missing_contacts, result.expected_contacts)],
   ] : [];
+  const currentNotificationKey = result && countryChannel
+    ? JSON.stringify([
+      result.reconciliation_id, countryChannel,
+      recipients.map(email => email.trim().toLowerCase()).sort(),
+    ])
+    : '';
+  const notificationAlreadySent = currentNotificationKey
+    && notificationSent.current.has(currentNotificationKey);
 
   return <div className="trace-alerts">
     <section className="trace-section">
@@ -214,6 +244,7 @@ export default function TraceSendAlerts() {
           setSelectedFile(event.target.files?.[0] ?? null);
           setEmailColumn(''); setValidation(null); setResult(null);
           setRecipients([]); setRecipientDraft(''); setRecipientError(''); setNotificationFeedback(null);
+          setCountryChannel('');
         }} disabled={!audience || !audience.has_members} /></label>
         <button className="trace-button trace-button--primary" type="button" onClick={() => validateFile()}
           disabled={loading || !audience?.has_members || !selectedFile}>{loading ? 'Validando…' : 'Validar archivo'}</button>
@@ -254,6 +285,21 @@ export default function TraceSendAlerts() {
         <CoverageBar label="Cobertura de contactos" present={result.present_contacts} expected={result.expected_contacts} />
       </div>
       <div className="trace-alert-notify" aria-label="Notificación por Teams">
+        <label className="trace-field" htmlFor="trace-teams-country-channel">
+          <span>Canal de Teams *</span>
+          <select
+            id="trace-teams-country-channel"
+            value={countryChannel}
+            onChange={event => {
+              setCountryChannel(event.target.value);
+              setNotificationFeedback(null);
+            }}
+            required
+          >
+            <option value="">Selecciona un país</option>
+            {TEAMS_CHANNELS.map(([code, name]) => <option value={code} key={code}>{name}</option>)}
+          </select>
+        </label>
         <label className="trace-field" htmlFor="trace-teams-recipients">
           <span>Destinatarios</span>
           <input
@@ -307,7 +353,7 @@ export default function TraceSendAlerts() {
           className="trace-button trace-button--primary"
           type="button"
           onClick={sendNotification}
-          disabled={notificationLoading || recipients.length === 0 || Boolean(recipientDraft.trim()) || Boolean(recipientError)}
+          disabled={!countryChannel || notificationLoading || notificationAlreadySent || recipients.length === 0 || Boolean(recipientDraft.trim()) || Boolean(recipientError)}
         >{notificationLoading ? 'Enviando…' : 'Enviar mensaje'}</button>
         {notificationFeedback && <p className={notificationFeedback.type === 'success' ? 'trace-alert-notify-success' : 'trace-error'} role={notificationFeedback.type === 'error' ? 'alert' : 'status'}>
           {notificationFeedback.message}

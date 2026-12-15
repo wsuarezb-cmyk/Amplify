@@ -123,10 +123,10 @@ function ContactTypeDistribution({ data }) {
   );
 }
 
-function CompositionChart({ rows, options, dimension, title }) {
-  const data = useMemo(() => buildAudienceBreakdown(rows, dimension).map(item => ({
+function CompositionChart({ rows, options, dimension, title, aggregateData }) {
+  const data = useMemo(() => (aggregateData ?? buildAudienceBreakdown(rows, dimension)).map(item => ({
     ...item, name: categoryLabel(options, dimension, item.value),
-  })), [rows, dimension, options]);
+  })), [rows, dimension, options, aggregateData]);
   const subtitle = dimension === 'contact_type'
     ? 'Sellers únicos por tipo de contacto; un seller puede aparecer en más de una categoría'
     : 'Sellers únicos elegibles · participación sobre el total filtrado';
@@ -146,13 +146,13 @@ function CompositionChart({ rows, options, dimension, title }) {
   );
 }
 
-function ImpactChart({ funnel, metrics, inputUnique }) {
+function ImpactChart({ funnel, metrics, inputUnique, universeLabel }) {
   const data = useMemo(() => buildImpactFunnel(inputUnique, metrics, funnel.stages), [inputUnique, metrics, funnel]);
   const colors = ['var(--trace-chart-olive)', 'var(--trace-chart-amber)', 'var(--trace-chart-dark)', 'var(--trace-chart-yellow)'];
 
   return (
-    <ChartCard title="Impacto de filtros y exclusiones" subtitle="Reducción secuencial desde los Seller IDs únicos ingresados">
-      {!data.length ? <EmptyChart>Ingresa IDs únicos válidos para ver el embudo.</EmptyChart> : (
+    <ChartCard title="Impacto de filtros y exclusiones" subtitle={universeLabel ? `Reducción secuencial del universo ${universeLabel}` : 'Reducción secuencial desde los Seller IDs únicos ingresados'}>
+      {!data.length ? <EmptyChart>{universeLabel ? 'El alcance no contiene sellers.' : 'Ingresa IDs únicos válidos para ver el embudo.'}</EmptyChart> : (
         <div className="trace-impact-funnel" role="list" aria-label="Etapas de reducción de la audiencia">
           {data.length === 1 && <p className="trace-funnel-note">No hubo reducciones; todos los IDs quedaron elegibles.</p>}
           {data.map((stage, index) => <div className="trace-impact-step" role="listitem" key={stage.key}>
@@ -179,14 +179,15 @@ function ImpactChart({ funnel, metrics, inputUnique }) {
   );
 }
 
-function EligibilityChart({ metrics, notFound, inputUnique }) {
+function EligibilityChart({ metrics, notFound, inputUnique, universeLabel }) {
   const breakdown = buildEligibilityBreakdown(metrics, notFound, inputUnique);
   const radius = 96;
   const arcLength = Math.PI * radius;
   const progress = (breakdown.pctEligible / 100) * arcLength;
 
   return (
-    <ChartCard title="Elegibles del universo ingresado" subtitle={`${fmt(breakdown.total)} IDs únicos válidos = 100%`}>
+    <ChartCard title={universeLabel ? 'Elegibles del universo' : 'Elegibles del universo ingresado'}
+      subtitle={`${fmt(breakdown.total)} ${universeLabel ? 'sellers del universo' : 'IDs únicos válidos'} = 100%`}>
       {!breakdown.total ? <EmptyChart>Sin IDs únicos válidos para calcular la proporción.</EmptyChart> : (
         <div className="trace-eligibility-gauge">
           <svg className="trace-gauge" viewBox="0 0 240 164" role="img"
@@ -200,7 +201,7 @@ function EligibilityChart({ metrics, notFound, inputUnique }) {
             <text className="trace-gauge-end" x="220" y="151" textAnchor="end">100%</text>
           </svg>
           <strong className="trace-gauge-caption">Sellers elegibles</strong>
-          <p className="trace-gauge-total">De <strong>{fmt(breakdown.total)}</strong> IDs únicos válidos ingresados</p>
+          <p className="trace-gauge-total">De <strong>{fmt(breakdown.total)}</strong> {universeLabel ? 'sellers del universo' : 'IDs únicos válidos ingresados'}</p>
           <div className="trace-gauge-breakdown">
             <span><i className="trace-gauge-key trace-gauge-key--missing" />No encontrados <strong>{fmt(breakdown.notFound)}</strong></span>
             <span><i className="trace-gauge-key trace-gauge-key--excluded" />Excluidos por filtros <strong>{fmt(breakdown.excludedByFilters)}</strong></span>
@@ -212,7 +213,10 @@ function EligibilityChart({ metrics, notFound, inputUnique }) {
   );
 }
 
-export default function AudienceCharts({ ready, rows, options }) {
+export default function AudienceCharts({ ready, rows, options, chartData }) {
+  const hasChartRows = chartData
+    ? Object.values(chartData).some(items => items.length)
+    : rows.length > 0;
   return (
     <section className="trace-composition">
       <div className="trace-section-heading trace-composition-heading">
@@ -220,11 +224,12 @@ export default function AudienceCharts({ ready, rows, options }) {
         <span className="trace-muted">Los cinco gráficos responden a los filtros seleccionados</span>
       </div>
       {!ready ? <div className="trace-chart-empty">Realiza una consulta para visualizar la composición de la audiencia.</div> : <>
-        {rows.length === 0 && <div className="trace-chart-empty trace-chart-empty--inline" role="status">Ningún seller cumple la combinación de filtros actual.</div>}
+        {!hasChartRows && <div className="trace-chart-empty trace-chart-empty--inline" role="status">Ningún seller cumple la combinación de filtros actual.</div>}
         <div className="trace-composition-grid">
           {COMPOSITION_DIMENSIONS.map(([dimension, label]) => (
             <div className={`trace-composition-item trace-composition-item--${dimension}`} key={dimension}>
-              <CompositionChart rows={rows} options={options} dimension={dimension} title={label} />
+              <CompositionChart rows={rows} options={options} dimension={dimension} title={label}
+                aggregateData={chartData?.[dimension]} />
             </div>
           ))}
         </div>
@@ -233,13 +238,13 @@ export default function AudienceCharts({ ready, rows, options }) {
   );
 }
 
-export function ReconciliationCharts({ ready, funnel, metrics, notFound, inputUnique }) {
+export function ReconciliationCharts({ ready, funnel, metrics, notFound, inputUnique, universeLabel }) {
   if (!ready) return null;
   return (
     <div className="trace-reconciliation-charts">
       <div className="chart-grid-2">
-        <ImpactChart funnel={funnel} metrics={metrics} inputUnique={inputUnique} />
-        <EligibilityChart metrics={metrics} notFound={notFound} inputUnique={inputUnique} />
+        <ImpactChart funnel={funnel} metrics={metrics} inputUnique={inputUnique} universeLabel={universeLabel} />
+        <EligibilityChart metrics={metrics} notFound={notFound} inputUnique={inputUnique} universeLabel={universeLabel} />
       </div>
     </div>
   );
