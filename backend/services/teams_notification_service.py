@@ -172,10 +172,18 @@ class TeamsNotificationService:
         try:
             with self.opener(request, timeout=self.timeout_seconds):
                 pass
-        except (HTTPError, URLError, TimeoutError, OSError):
+        except HTTPError as exc:
             logger.warning(
-                "Trace Teams notification failed: reconciliation_id=%s country_channel=%s recipient_count=%d request_id=%s",
-                reconciliation["reconciliation_id"], country_channel, len(normalized), request_id,
+                "Trace Teams notification rejected: reconciliation_id=%s country_channel=%s recipient_count=%d http_status=%d request_id=%s",
+                reconciliation["reconciliation_id"], country_channel, len(normalized), exc.code, request_id,
+            )
+            raise TeamsNotificationError(
+                "No fue posible enviar la notificación. Intenta nuevamente."
+            ) from None
+        except (URLError, TimeoutError, OSError) as exc:
+            logger.warning(
+                "Trace Teams notification transport failed: reconciliation_id=%s country_channel=%s recipient_count=%d error_type=%s request_id=%s",
+                reconciliation["reconciliation_id"], country_channel, len(normalized), type(exc).__name__, request_id,
             )
             raise TeamsNotificationError(
                 "No fue posible enviar la notificación. Intenta nuevamente."

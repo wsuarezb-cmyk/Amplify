@@ -1,7 +1,8 @@
 import json
 from datetime import datetime, timezone
+from io import BytesIO
 from types import SimpleNamespace
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 import pytest
 
@@ -143,6 +144,30 @@ def test_notify_converts_transport_errors_to_safe_message(caplog):
             country_channel="CL",
         )
 
+    assert "sig=private" not in caplog.text
+    assert "private response detail" not in caplog.text
+    assert "ana@falabella.com" not in caplog.text
+
+
+def test_notify_logs_http_status_without_webhook_or_response_body(caplog):
+    caplog.set_level("WARNING", logger="backend.services.teams_notification_service")
+
+    def opener(_request, timeout):
+        raise HTTPError(
+            "https://flow.example.test/trigger?sig=private", 403, "Forbidden", {},
+            BytesIO(b"private response detail"),
+        )
+
+    service = TeamsNotificationService(
+        "https://flow.example.test/trigger?sig=private", "falabella.com", opener=opener,
+    )
+    with pytest.raises(TeamsNotificationError, match="Intenta nuevamente"):
+        service.notify(
+            reconciliation(), ["ana@falabella.com"], "operator@falabella.com",
+            country_channel="PE",
+        )
+
+    assert "http_status=403" in caplog.text
     assert "sig=private" not in caplog.text
     assert "private response detail" not in caplog.text
     assert "ana@falabella.com" not in caplog.text
