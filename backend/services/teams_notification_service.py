@@ -74,6 +74,33 @@ def _display_name(email: str, directory_names: dict[str, str] | None = None) -> 
     return name.title() or email
 
 
+def _greeting_name(name: str) -> str:
+    parts = (name or "").split()
+    given_names = parts[:2] or [name]
+    return " ".join("María" if part.casefold() == "maria" else part for part in given_names)
+
+
+def _format_processed_at(value) -> str:
+    if isinstance(value, datetime):
+        processed_at = value
+    elif isinstance(value, date):
+        return value.strftime("%d/%m/%Y")
+    else:
+        try:
+            processed_at = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+        except ValueError:
+            return str(value or "Sin dato")
+    return processed_at.strftime("%d/%m/%Y, %H:%M h")
+
+
+def _format_count(value) -> str:
+    return f"{int(value or 0):,}".replace(",", ".")
+
+
+def _format_coverage(value) -> str:
+    return f"{float(value or 0):.0%}".replace("%", " %")
+
+
 def _isoformat(value) -> str:
     if isinstance(value, (datetime, date)):
         return value.isoformat()
@@ -85,34 +112,43 @@ def build_teams_payload(reconciliation: dict, recipients: list[str], requested_b
     recipient_entries = [
         {"email": email, "name": _display_name(email, directory_names)} for email in recipients
     ]
+    greeting_names = []
+    for recipient in recipient_entries:
+        directory_name = (directory_names or {}).get(recipient["email"].lower())
+        greeting_names.append(
+            _greeting_name(directory_name) if directory_name
+            else recipient["name"].split()[0]
+        )
     mentions = [
         {
             "type": "mention",
-            "text": f"<at>{escape(recipient['name'], quote=False)}</at>",
-            "mentioned": {"id": recipient["email"], "name": recipient["name"]},
+            "text": f"<at>{escape(name, quote=False)}</at>",
+            "mentioned": {"id": recipient["email"], "name": name},
         }
-        for recipient in recipient_entries
+        for recipient, name in zip(recipient_entries, greeting_names)
     ]
-    greeting = "Hola " + ", ".join(item["text"] for item in mentions)
-    facts = [
-        {"title": "Nombre Template", "value": str(reconciliation["template"])},
-        {"title": "Fecha de conciliación", "value": _isoformat(reconciliation.get("uploaded_at"))},
-        {"title": "Solicitado por", "value": requested_by},
-        {"title": "Sellers incluidos en la solicitud de envío", "value": str(reconciliation["expected_sellers"])},
-        {"title": "Sellers que recibieron la comunicación", "value": str(reconciliation["present_sellers"])},
-    ]
+    greeting = "Hola, " + ", ".join(item["text"] for item in mentions) + ":"
     coverage = reconciliation.get("seller_coverage_rate")
+    result_lines = [
+        f"- **Sellers considerados para el envío:** {_format_count(reconciliation['expected_sellers'])}",
+        f"- **Sellers que recibieron la comunicación:** {_format_count(reconciliation['present_sellers'])}",
+    ]
     if coverage is not None:
-        facts.append({"title": "Cobertura de Sellers", "value": f"{coverage:.1%}"})
+        result_lines.append(f"- **Cobertura del envío:** {_format_coverage(coverage)}")
 
     card = {
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
         "type": "AdaptiveCard",
         "version": "1.4",
         "body": [
-            {"type": "TextBlock", "text": "Resultado del envío", "weight": "Bolder", "size": "Medium", "wrap": True},
-            {"type": "TextBlock", "text": f"{greeting}. Tu solicitud ya fue procesada. Aquí encontrarás el detalle:", "wrap": True},
-            {"type": "FactSet", "facts": facts},
+            {"type": "TextBlock", "text": "📊 Resultado del envío de comunicación", "weight": "Bolder", "size": "Medium", "wrap": True},
+            {"type": "TextBlock", "text": greeting, "wrap": True},
+            {"type": "TextBlock", "text": "El procesamiento de tu solicitud ha finalizado. A continuación, te compartimos los resultados del envío:", "wrap": True},
+            {"type": "TextBlock", "text": f"**📩 Comunicación:** {reconciliation['template']}", "wrap": True},
+            {"type": "TextBlock", "text": f"**📅 Fecha de procesamiento:** {_format_processed_at(reconciliation.get('uploaded_at'))}", "wrap": True},
+            {"type": "TextBlock", "text": f"**👤 Solicitado por:** {requested_by}", "wrap": True},
+            {"type": "TextBlock", "text": "**📊 Resultados del envío:**", "wrap": True},
+            {"type": "TextBlock", "text": "\n".join(result_lines), "wrap": True},
         ],
         "msteams": {"entities": mentions},
     }

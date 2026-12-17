@@ -112,6 +112,7 @@
 .trace-table th, .trace-table td { padding: 10px 12px; border-bottom: 1px solid var(--color-gray-200); }
 .trace-table tbody tr:last-child td { border-bottom: 0; }
 .trace-state { display: inline-block; border-radius: 3px; background: var(--color-blue-100); padding: 4px 6px; color: var(--color-blue-900); font-weight: 700; }
+.trace-state--not-sent { background: var(--color-red-100); color: var(--color-red-900); }
 .trace-empty { padding: 22px; text-align: center; color: var(--color-fg-muted); font-size: 12px; }
 .trace-pagination { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 14px; color: var(--color-fg-muted); font-size: 12px; }
 .trace-pagination > div { display: flex; gap: 7px; }

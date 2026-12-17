@@ -67,22 +67,42 @@ def test_build_payload_has_mentions_and_send_result_summary():
     payload = build_teams_payload(
         reconciliation(), ["ana.lopez@falabella.com", "pablo@falabella.com"],
         "operator@falabella.com",
-        {"ana.lopez@falabella.com": "Ana María López"},
+        {"ana.lopez@falabella.com": "Ana Maria Leguizamon Alarcon"},
     )
     card = payload["adaptive_card"]
     entities = card["msteams"]["entities"]
 
     assert len(entities) == 2
-    assert entities[0]["text"] == "<at>Ana María López</at>"
+    assert entities[0]["text"] == "<at>Ana María</at>"
     assert entities[0]["mentioned"]["id"] == "ana.lopez@falabella.com"
-    assert card["body"][0]["text"] == "Resultado del envío"
     card_text = str(card)
-    assert "Tu solicitud ya fue procesada. Aquí encontrarás el detalle:" in card_text
-    assert "Sellers incluidos en la solicitud de envío" in card_text
-    assert "Sellers que recibieron la comunicación" in card_text
+    assert "📊 Resultado del envío de comunicación" in card_text
+    assert "Hola, <at>Ana María</at>, <at>Pablo</at>:" in card_text
+    assert "El procesamiento de tu solicitud ha finalizado." in card_text
+    assert "**📩 Comunicación:** weekly_campaign" in card_text
+    assert "**📅 Fecha de procesamiento:** 19/11/2026, 14:00 h" in card_text
+    assert "**👤 Solicitado por:** operator@falabella.com" in card_text
+    assert "**Sellers considerados para el envío:** 100" in card_text
+    assert "**Sellers que recibieron la comunicación:** 93" in card_text
+    assert "**Cobertura del envío:** 93 %" in card_text
     assert "IDs, Sellers que no les llegó el mensaje" not in card_text
     assert payload["missing_contacts"] == 10
     assert "file" not in payload and "content_base64" not in payload
+
+
+def test_build_payload_formats_large_counts_and_zero_coverage():
+    data = reconciliation()
+    data.update({"expected_sellers": 5126, "present_sellers": 0, "seller_coverage_rate": 0})
+
+    card = build_teams_payload(
+        data, ["ana.lopez@falabella.com"], "operator@falabella.com",
+    )["adaptive_card"]
+    card_text = str(card)
+
+    assert "**Sellers considerados para el envío:** 5.126" in card_text
+    assert "**Sellers que recibieron la comunicación:** 0" in card_text
+    assert "**Cobertura del envío:** 0 %" in card_text
+    assert "Hola, <at>Ana</at>:" in card_text
 
 
 def test_notify_posts_card_to_https_webhook_and_does_not_log_secret_or_recipients(caplog):
@@ -195,7 +215,7 @@ def test_notify_uses_directory_names_and_falls_back_to_email_alias():
 
     mentions = payloads[0]["adaptive_card"]["msteams"]["entities"]
     assert mentions[0]["mentioned"]["name"] == "Ana María"
-    assert mentions[1]["mentioned"]["name"] == "Jose Perez"
+    assert mentions[1]["mentioned"]["name"] == "Jose"
 
 
 def test_mention_text_escapes_special_characters_in_directory_names():
@@ -204,7 +224,7 @@ def test_mention_text_escapes_special_characters_in_directory_names():
         {"ana@falabella.com": "Ana <Team> & Ops"},
     )
 
-    assert payload["adaptive_card"]["msteams"]["entities"][0]["text"] == "<at>Ana &lt;Team&gt; &amp; Ops</at>"
+    assert payload["adaptive_card"]["msteams"]["entities"][0]["text"] == "<at>Ana &lt;Team&gt;</at>"
 
 
 @pytest.mark.parametrize(("country", "expected_setting"), [
