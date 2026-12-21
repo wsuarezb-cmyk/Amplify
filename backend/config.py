@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     BQ_DATASET: str  # requerido, sin default — sandbox_data_analytics_psc en .env
     PLANNER_DATASET: str = "sandbox_data_analytics"
     PLANNER_TIMEZONE: str = "America/Bogota"
+    ENVIOS_DATASET: str = "automatizacion_envios"
+    ENVIOS_GCS_BUCKET: str = ""
+    ENVIOS_MAX_FILE_BYTES: int = Field(default=20 * 1024 * 1024, ge=1)
+    ENVIOS_MAX_NOMBRE_LENGTH: int = Field(default=64, ge=1)
 
     # Acepta BQ_CREDENTIALS_PATH (nombre canónico) o GOOGLE_APPLICATION_CREDENTIALS (legacy)
     BQ_CREDENTIALS_PATH: str = Field(

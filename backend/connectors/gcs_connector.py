@@ -68,14 +68,25 @@ class GCSConnector:
 
     @classmethod
     def desde_settings(cls, settings) -> "GCSConnector":
-        return cls(
-            bucket=settings.DIAGNOSTICO_GCS_BUCKET,
-            project=settings.DIAGNOSTICO_GCS_PROJECT,
-            credentials_path=resolver_ruta_credenciales(settings.BQ_CREDENTIALS_PATH),
-        )
+        bucket = settings.ENVIOS_GCS_BUCKET.strip()
+        if not bucket:
+            raise ValueError("ENVIOS_GCS_BUCKET no está configurado")
+        return cls(bucket=bucket)
+
+    def upload_bytes(
+        self,
+        path: str,
+        content: bytes,
+        content_type: str = "application/octet-stream",
+        metadata: Optional[dict[str, str]] = None,
+    ) -> None:
+        blob = self._bucket.blob(path)
+        if metadata is not None:
+            blob.metadata = metadata
+        blob.upload_from_string(content, content_type=content_type)
 
     def upload_text(self, path: str, content: str, content_type: str = "text/html; charset=utf-8") -> None:
-        self._bucket.blob(path).upload_from_string(content.encode("utf-8"), content_type=content_type)
+        self.upload_bytes(path, content.encode("utf-8"), content_type=content_type)
 
     def download_bytes(self, path: str) -> Optional[bytes]:
         """Bytes del objeto, o None si no existe (p.ej. borrado por la regla de 90 días)."""

@@ -284,6 +284,56 @@ export function getGlosario() {
   return api.get('/api/glosario');
 }
 
+export function getEnviosCatalogos() {
+  return api.get('/api/envios/catalogos');
+}
+
+export function createEnviosSolicitud(formData, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/envios/solicitudes');
+
+    xhr.upload.addEventListener('progress', event => {
+      if (event.lengthComputable && typeof onProgress === 'function') {
+        onProgress(Math.round((event.loaded / event.total) * 100));
+      }
+    });
+
+    xhr.addEventListener('error', () => {
+      reject(new Error('No fue posible conectar con el servicio. Intenta nuevamente.'));
+    });
+    xhr.addEventListener('abort', () => {
+      reject(new Error('La carga del archivo fue cancelada.'));
+    });
+    xhr.addEventListener('load', () => {
+      let payload = null;
+      try {
+        payload = JSON.parse(xhr.responseText);
+      } catch {
+        // El cuerpo puede no ser JSON cuando el proxy devuelve un error HTTP.
+      }
+
+      if (xhr.status < 200 || xhr.status >= 300) {
+        const fallback = xhr.status === 413
+          ? 'El archivo supera el tamaño máximo permitido.'
+          : `${xhr.status} ${xhr.statusText}`;
+        const error = new Error(formatErrorDetail(payload?.detail, fallback));
+        error.status = xhr.status;
+        reject(error);
+        return;
+      }
+
+      if (!payload || typeof payload !== 'object') {
+        reject(new Error('El servicio devolvió una respuesta inválida.'));
+        return;
+      }
+      resolve(payload);
+    });
+
+    xhr.send(formData);
+  });
+}
+
 export function getPlannerManualRequests() {
   return api.get('/api/planner/solicitudes-manuales');
 }

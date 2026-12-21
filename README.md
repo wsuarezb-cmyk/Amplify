@@ -13,6 +13,7 @@ publicación, y Trace para el seguimiento en Looker Studio.
 | **Reportería** | Dashboard con filtros cruzados, vistas ejecutiva/operativa, drilldown y descarga CSV. Incluye Diagnóstico IA cuando Kairos está configurado. | Disponible. |
 | **Calibración** | Evaluación humana en dos pasos: voto ciego y confirmación frente a SAACA. | Disponible para rol AUDITOR o superior. |
 | **Glosario** | Catálogo de criterios vigente e historial, con descripción de cómo evalúa SAACA. | Disponible para todos los roles. |
+| **Envíos manuales** | Formulario para registrar una solicitud y adjuntar un archivo `.xlsx`. | Formulario implementado; integración y despliegue pendientes. Seguimiento y QA pendientes. |
 
 ---
 
@@ -67,6 +68,15 @@ Todos los endpoints requieren usuario autenticado. No hay restricción por rol p
   descargadas cuando se configura su tabla de destino.
 - **Looker Studio permanece como vista secundaria** hasta la validación explícita de negocio.
 - Configuración y limitaciones operativas: [`docs/trace-setup.md`](docs/trace-setup.md).
+
+### Envíos manuales
+
+- Permite a usuarios autenticados registrar una solicitud con área, nombre del envío y template,
+  MID, hoja del Excel y un único archivo `.xlsx` de hasta 20 MB. El país se deriva del MID.
+- La interfaz envía los datos al backend, que registra la solicitud y devuelve su `request_id`
+  cuando GCS y BigQuery están configurados. No transforma el archivo ni ejecuta QA o envíos a
+  Marketing Cloud. La integración real y el despliegue deben validarse con un archivo ficticio;
+  la vista de seguimiento se implementará en una fase posterior.
 
 ### Módulos de calidad SAACA
 

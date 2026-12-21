@@ -1,0 +1,217 @@
+import json
+import logging
+import secrets
+from datetime import datetime, timezone
+
+from google.cloud.bigquery import ScalarQueryParameter
+
+from backend.config import Settings
+from backend.connectors.bigquery_connector import BigQueryConnector
+from backend.connectors.gcs_connector import GCSConnector
+from backend.models.envios_manuales import EnvioSolicitudResponse
+from backend.services.envios_manuales.archivo import ArchivoXlsxValidado
+from backend.services.envios_manuales.campos import validar_nombre_envio
+from backend.services.envios_manuales.catalogos import AREAS, obtener_mid
+
+logger = logging.getLogger(__name__)
+
+_BITACORA_COLUMNS = (
+    "request_id, nombre_envio, area, pais, mid, estado, detalle, ts"
+)
+
+
+class EnvioCompensacionError(RuntimeError):
+    pass
+
+
+class EnviosManualesService:
+    def __init__(
+        self,
+        bq: BigQueryConnector,
+        storage: GCSConnector,
+        settings: Settings,
+    ) -> None:
+        self.bq = bq
+        self.storage = storage
+        self.max_nombre_length = settings.ENVIOS_MAX_NOMBRE_LENGTH
+        prefix = f"{settings.BQ_PROJECT_ID}.{settings.ENVIOS_DATASET}"
+        self.solicitudes_table = f"{prefix}.solicitudes"
+        self.bitacora_table = f"{prefix}.bitacora_solicitudes"
+
+    def crear_solicitud(
+        self,
+        *,
+        nombre_envio: str,
+        nombre_template: str,
+        area: str,
+        mid_id: str,
+        sheet_name: str,
+        archivo: ArchivoXlsxValidado,
+        solicitante: str,
+    ) -> EnvioSolicitudResponse:
+        nombre_envio = validar_nombre_envio(nombre_envio, self.max_nombre_length)
+        area = area.strip()
+        if area not in AREAS:
+            raise ValueError("Selecciona un área válida.")
+
+        mid = obtener_mid(mid_id.strip())
+        if mid is None:
+            raise ValueError("Selecciona un MID activo.")
+
+        nombre_template = nombre_template.strip()
+        if not nombre_template:
+            raise ValueError("El nombre de template es obligatorio.")
+        sheet_name = sheet_name.strip()
+        if not sheet_name:
+            raise ValueError("El nombre de hoja es obligatorio.")
+
+        created_at = datetime.now(timezone.utc)
+        existing = self._find_idempotent_request(
+            solicitante=solicitante,
+            nombre_envio=nombre_envio,
+            nombre_template=nombre_template,
+            area=area,
+            pais=mid.pais,
+            mid_id=mid.mid_id,
+            sheet_name=sheet_name,
+            file_hash=archivo.file_hash,
+            created_at=created_at,
+        )
+        if existing:
+            return EnvioSolicitudResponse(
+                request_id=existing["request_id"],
+                estado=existing["estado"],
+                created_at=existing["created_at"],
+                existente=True,
+            )
+
+        request_id = f"REQ_{created_at:%Y%m%d}_{secrets.token_hex(4).upper()}"
+        object_path = f"solicitudes/{request_id}/original.xlsx"
+        gcs_uri = f"gs://{self.storage.bucket_name}/{object_path}"
+        self.storage.upload_bytes(
+            object_path,
+            archivo.contenido,
+            content_type=(
+                "application/vnd.openxmlformats-officedocument."
+                "spreadsheetml.sheet"
+            ),
+            metadata={"nombre_archivo_original": archivo.nombre_archivo},
+        )
+
+        params = [
+            ScalarQueryParameter("request_id", "STRING", request_id),
+            ScalarQueryParameter("nombre_envio", "STRING", nombre_envio),
+            ScalarQueryParameter("area", "STRING", area),
+            ScalarQueryParameter("pais", "STRING", mid.pais),
+            ScalarQueryParameter("mid", "STRING", mid.mid_id),
+            ScalarQueryParameter("sheet_name", "STRING", sheet_name),
+            ScalarQueryParameter("gcs_uri", "STRING", gcs_uri),
+            ScalarQueryParameter("file_hash", "STRING", archivo.file_hash),
+            ScalarQueryParameter("solicitante", "STRING", solicitante),
+            ScalarQueryParameter(
+                "extras",
+                "JSON",
+                json.dumps({"nombre_template": nombre_template}, ensure_ascii=False),
+            ),
+            ScalarQueryParameter("form_version", "INT64", 2),
+            ScalarQueryParameter("created_at", "TIMESTAMP", created_at),
+            ScalarQueryParameter("estado", "STRING", "RECIBIDO"),
+            ScalarQueryParameter(
+                "detalle", "STRING", "Solicitud recibida por Amplify."
+            ),
+            ScalarQueryParameter("ts", "TIMESTAMP", created_at),
+        ]
+        sql = f"""BEGIN TRANSACTION;
+INSERT INTO `{self.solicitudes_table}` (
+  request_id, nombre_envio, area, pais, mid, sheet_name, gcs_uri,
+  file_hash, solicitante, extras, form_version, created_at
+) VALUES (
+  @request_id, @nombre_envio, @area, @pais, @mid, @sheet_name, @gcs_uri,
+  @file_hash, @solicitante, @extras, @form_version, @created_at
+);
+INSERT INTO `{self.bitacora_table}` ({_BITACORA_COLUMNS})
+VALUES (
+  @request_id, @nombre_envio, @area, @pais, @mid, @estado, @detalle, @ts
+);
+COMMIT TRANSACTION;"""
+
+        try:
+            self.bq.execute_transaction(sql, params=params)
+        except Exception as exc:
+            try:
+                self.storage.delete(object_path)
+            except Exception as cleanup_exc:
+                logger.error(
+                    "No se pudo limpiar el objeto tras fallar el registro "
+                    "(request_id=%s, tipo=%s)",
+                    request_id,
+                    type(cleanup_exc).__name__,
+                )
+                raise EnvioCompensacionError(
+                    "Falló el registro y no se pudo completar la limpieza del archivo."
+                ) from cleanup_exc
+            raise
+
+        return EnvioSolicitudResponse(
+            request_id=request_id,
+            estado="RECIBIDO",
+            created_at=created_at,
+            existente=False,
+        )
+
+    def _find_idempotent_request(
+        self,
+        *,
+        solicitante: str,
+        nombre_envio: str,
+        nombre_template: str,
+        area: str,
+        pais: str,
+        mid_id: str,
+        sheet_name: str,
+        file_hash: str,
+        created_at: datetime,
+    ) -> dict | None:
+        rows = self.bq.query(
+            f"""SELECT
+  s.request_id,
+  s.created_at,
+  (
+    SELECT b.estado
+    FROM `{self.bitacora_table}` AS b
+    WHERE b.request_id = s.request_id
+    ORDER BY b.ts DESC
+    LIMIT 1
+  ) AS estado
+FROM `{self.solicitudes_table}` AS s
+WHERE s.solicitante = @solicitante
+  AND s.nombre_envio = @nombre_envio
+  AND s.area = @area
+  AND s.pais = @pais
+  AND s.mid = @mid
+  AND s.sheet_name = @sheet_name
+  AND s.file_hash = @file_hash
+  AND JSON_VALUE(s.extras, '$.nombre_template') = @nombre_template
+  AND s.created_at >= TIMESTAMP_SUB(@created_at, INTERVAL 4 HOUR)
+  AND s.created_at <= @created_at
+ORDER BY s.created_at DESC
+LIMIT 1""",
+            params=[
+                ScalarQueryParameter("solicitante", "STRING", solicitante),
+                ScalarQueryParameter("nombre_envio", "STRING", nombre_envio),
+                ScalarQueryParameter("area", "STRING", area),
+                ScalarQueryParameter("pais", "STRING", pais),
+                ScalarQueryParameter("mid", "STRING", mid_id),
+                ScalarQueryParameter("sheet_name", "STRING", sheet_name),
+                ScalarQueryParameter("file_hash", "STRING", file_hash),
+                ScalarQueryParameter("nombre_template", "STRING", nombre_template),
+                ScalarQueryParameter("created_at", "TIMESTAMP", created_at),
+            ],
+        )
+        if not rows:
+            return None
+        if not rows[0].get("estado"):
+            raise RuntimeError(
+                "La solicitud existente no tiene un estado en la bitácora."
+            )
+        return rows[0]

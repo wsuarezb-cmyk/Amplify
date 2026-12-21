@@ -51,3 +51,9 @@ Decisiones de diseño:
 | Archivo | Qué es |
 |---|---|
 | [`vw_pitch_eval_enriched.sql`](vw_pitch_eval_enriched.sql) | Consulta que construye `pitch_eval_enriched`: deduplicación de evaluaciones, `score_interaccion` ponderado, banderas `es_primera_fila_*`, resolución de agente y manager. Es la fuente de verdad de los campos que usan Reportería y el Diagnóstico IA |
+
+## Envíos manuales
+
+| Archivo | Qué es | Estado |
+|---|---|---|
+| [`estado-envios-manuales-amplify.md`](estado-envios-manuales-amplify.md) | Estado de captura en Amplify y revisión del contrato con las instrucciones de `build-envios-manuales` | Captura y formulario implementados; integración real, seguimiento, aprobación y procesamiento pendientes |

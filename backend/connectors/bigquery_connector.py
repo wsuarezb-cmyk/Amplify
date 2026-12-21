@@ -167,6 +167,11 @@ class BigQueryConnector:
             raise RuntimeError("BigQuery no informó las filas afectadas por el DML")
         return affected_rows
 
+    def execute_transaction(self, sql: str, params: Optional[list] = None) -> None:
+        """Ejecuta un script SQL transaccional con parámetros."""
+        job_config = QueryJobConfig(query_parameters=params or [])
+        self.client.query(sql, job_config=job_config).result()
+
     def insert_rows_dml(self, table_id: str, rows: list[dict], schema=None) -> None:
         """
         Inserta filas usando un Load Job (NO streaming insert).

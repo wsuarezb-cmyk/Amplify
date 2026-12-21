@@ -38,6 +38,13 @@ test('viewer can access only send tracking and Looker Studio in Trace', () => {
   assert.equal(canAccessTraceModule('VIEWER', 'looker'), true);
 });
 
+test('every authenticated app role can access Envíos manuales', () => {
+  for (const role of ['VIEWER', 'OPERATOR', 'AUDITOR', 'LIDER_QUALITY', 'ADMIN']) {
+    assert.equal(canAccessAppModule(role, 'envios'), true);
+  }
+  assert.equal(canAccessAppModule(null, 'envios'), false);
+});
+
 test('landing routes and Trace tab depend on role', () => {
   assert.equal(defaultAppRoute('ADMIN'), '/reporteria');
   assert.equal(defaultAppRoute('OPERATOR'), '/trace');

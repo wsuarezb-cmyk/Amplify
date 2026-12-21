@@ -32,6 +32,7 @@ from backend.dependencies import require_role, require_trace_access
 from backend.models.schemas import HealthResponse
 from backend.routers import auth as auth_router
 from backend.routers import criteria, glosario, interaction, pitch_dashboard, pitch_calibracion, pitch_diagnostico, planner, trace
+from backend.routers import envios_manuales
 
 # ─────────────────────────────────────────────────────────────
 # Configuración inicial
@@ -84,6 +85,9 @@ app.add_middleware(
 # Roles mínimos por módulo — la validación de identidad (JWT) la hace AuthMiddleware;
 # require_role() agrega la validación de autorización por jerarquía.
 app.include_router(auth_router.router, prefix="/api/auth", tags=["auth"])
+app.include_router(
+    envios_manuales.router, prefix="/api/envios", tags=["envios-manuales"]
+)
 app.include_router(
     pitch_dashboard.router, prefix="/api/pitch/dashboard", tags=["pitch-dashboard"],
         dependencies=[Depends(require_role("ADMIN"))],

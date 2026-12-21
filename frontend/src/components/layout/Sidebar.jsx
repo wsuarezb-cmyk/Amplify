@@ -15,6 +15,7 @@ import {
   SearchRegular,
   ClipboardTaskListLtrRegular,
   BookInformationRegular,
+  DocumentRegular,
   ChevronLeftRegular,
   ChevronRightRegular,
 } from '@fluentui/react-icons';
@@ -29,6 +30,7 @@ const APP_ITEMS = [
   { id: 'trace', label: 'Trace', path: ROUTES.TRACE, Icon: SearchRegular },
   { id: 'calibracion', label: 'Calibración', path: ROUTES.CALIBRACION, Icon: ClipboardTaskListLtrRegular },
   { id: 'glosario', label: 'Glosario', path: ROUTES.GLOSARIO, Icon: BookInformationRegular },
+  { id: 'envios', label: 'Envíos manuales', path: ROUTES.ENVIOS, Icon: DocumentRegular },
 ];
 
 export default function Sidebar({ view, setView, activeSection, collapsed, setCollapsed }) {

@@ -19,6 +19,8 @@ class FakeBQ:
         self.inserts: list[tuple[str, list[dict]]] = []
         self.insert_schemas: list[list | None] = []
         self.dml_queries: list[tuple[str, list]] = []
+        self.transactions: list[tuple[str, list]] = []
+        self.transaction_error: Exception | None = None
         self.dml_result = 1
 
     def full_table_id(self, name: str) -> str:
@@ -40,6 +42,11 @@ class FakeBQ:
     def execute_dml(self, sql, params=None):
         self.dml_queries.append((sql, params or []))
         return self.dml_result
+
+    def execute_transaction(self, sql, params=None):
+        self.transactions.append((sql, params or []))
+        if self.transaction_error is not None:
+            raise self.transaction_error
 
 
 def param_values(params: list, name: str):

@@ -33,7 +33,8 @@ export const hasMinRole = (userRole, minRole) =>
 const VIEWER_TRACE_MODULES = ['sends', 'looker'];
 
 export const canAccessAppModule = (role, module) =>
-  role === ROLES.ADMIN
+  (module === 'envios' && Object.hasOwn(ROLE_ORDER, role))
+  || role === ROLES.ADMIN
   || ((role === ROLES.OPERATOR || role === ROLES.VIEWER) && module === 'trace');
 
 export const canAccessTraceModule = (role, module) =>

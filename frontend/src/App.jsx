@@ -10,6 +10,7 @@ import CalibracionCaso from './pages/CalibracionCaso.jsx';
 import Glosario from './pages/Glosario.jsx';
 import Planner from './pages/Planner.jsx';
 import Trace from './pages/Trace.jsx';
+import EnviosManuales from './pages/EnviosManuales.jsx';
 import { ROUTES } from './constants/routes.js';
 import { canAccessAppModule, defaultAppRoute } from './constants/roles.js';
 
@@ -60,6 +61,9 @@ function AppGate() {
         <Route element={<ProtectedRoute module="calibracion" />}>
           <Route path={ROUTES.CALIBRACION} element={<Calibracion />} />
           <Route path={ROUTES.CALIBRACION_CASO} element={<CalibracionCaso />} />
+        </Route>
+        <Route element={<ProtectedRoute module="envios" />}>
+          <Route path={ROUTES.ENVIOS} element={<EnviosManuales />} />
         </Route>
       </Route>
 

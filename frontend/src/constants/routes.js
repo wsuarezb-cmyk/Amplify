@@ -10,5 +10,6 @@ export const ROUTES = {
   CALIBRACION:      '/calibracion',
   CALIBRACION_CASO: '/calibracion/caso/:interaction_id',
   GLOSARIO:         '/glosario',
+  ENVIOS:           '/envios-manuales',
   NOT_FOUND:        '*',
 };
