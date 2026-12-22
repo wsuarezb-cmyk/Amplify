@@ -4,6 +4,12 @@ from types import SimpleNamespace
 import pytest
 
 from backend.models.envios_manuales import EnvioSolicitudResponse
+from backend.models.envios_manuales import (
+    EnvioEstadoEvent,
+    EnvioSolicitudDetalle,
+    EnvioSolicitudListItem,
+    EnviosSolicitudesResponse,
+)
 from backend.services.envios_manuales.archivo import ArchivoXlsxValidado
 from backend.services.envios_manuales.service import (
     EnvioCompensacionError,
@@ -152,6 +158,117 @@ def test_solicitud_repetida_sin_estado_en_bitacora_falla():
 
     assert storage.uploads == []
     assert fake_bq.transactions == []
+
+
+def test_listar_solicitudes_filtra_por_solicitante_y_pagina():
+    created_at = datetime(2026, 12, 21, tzinfo=timezone.utc)
+    fake_bq = FakeBQ([[
+        {
+            "request_id": "REQ_20261221_A1B2C3D4",
+            "nombre_envio": "ENVIO_2026",
+            "area": "CRM",
+            "pais": "CL",
+            "mid": "520000687",
+            "created_at": created_at,
+            "estado": "RECIBIDO",
+            "estado_ts": created_at,
+        },
+        {"request_id": "REQ_20261220_E5F6A7B8"},
+    ]])
+
+    result = _service(fake_bq).listar_solicitudes(
+        solicitante="persona@example.test",
+        limit=1,
+        offset=0,
+    )
+
+    assert result == EnviosSolicitudesResponse(
+        items=[
+            EnvioSolicitudListItem(
+                request_id="REQ_20261221_A1B2C3D4",
+                nombre_envio="ENVIO_2026",
+                area="CRM",
+                pais="CL",
+                mid="520000687",
+                created_at=created_at,
+                estado="RECIBIDO",
+                estado_ts=created_at,
+            )
+        ],
+        has_more=True,
+    )
+    query, params = fake_bq.queries[0]
+    assert "WHERE s.solicitante = @solicitante" in query
+    assert "ROW_NUMBER() OVER (PARTITION BY request_id ORDER BY ts DESC)" in query
+    assert "LIMIT @limit OFFSET @offset" in query
+    assert "persona@example.test" not in query
+    assert param_values(params, "solicitante") == "persona@example.test"
+    assert param_values(params, "limit") == 2
+    assert param_values(params, "offset") == 0
+
+
+def test_obtener_solicitud_filtra_por_solicitante_y_retorna_timeline():
+    created_at = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    status_time = datetime(2026, 12, 21, tzinfo=timezone.utc)
+    fake_bq = FakeBQ([[
+        {
+            "request_id": "REQ_20261220_A1B2C3D4",
+            "nombre_envio": "ENVIO_2026",
+            "area": "CRM",
+            "pais": "CL",
+            "mid": "520000687",
+            "created_at": created_at,
+            "estado": "RECIBIDO",
+            "estado_ts": created_at,
+        },
+        {
+            "request_id": "REQ_20261220_A1B2C3D4",
+            "nombre_envio": "ENVIO_2026",
+            "area": "CRM",
+            "pais": "CL",
+            "mid": "520000687",
+            "created_at": created_at,
+            "estado": "CARGADO",
+            "estado_ts": status_time,
+        },
+    ]])
+
+    result = _service(fake_bq).obtener_solicitud(
+        request_id="REQ_20261220_A1B2C3D4",
+        solicitante="persona@example.test",
+    )
+
+    assert result == EnvioSolicitudDetalle(
+        request_id="REQ_20261220_A1B2C3D4",
+        nombre_envio="ENVIO_2026",
+        area="CRM",
+        pais="CL",
+        mid="520000687",
+        created_at=created_at,
+        estado="CARGADO",
+        estado_ts=status_time,
+        eventos=[
+            EnvioEstadoEvent(estado="RECIBIDO", ts=created_at),
+            EnvioEstadoEvent(estado="CARGADO", ts=status_time),
+        ],
+    )
+    query, params = fake_bq.queries[0]
+    assert "s.request_id = @request_id" in query
+    assert "s.solicitante = @solicitante" in query
+    assert "persona@example.test" not in query
+    assert param_values(params, "request_id") == "REQ_20261220_A1B2C3D4"
+    assert param_values(params, "solicitante") == "persona@example.test"
+
+
+def test_obtener_solicitud_no_devuelve_una_solicitud_ajena():
+    fake_bq = FakeBQ([[]])
+
+    result = _service(fake_bq).obtener_solicitud(
+        request_id="REQ_20261220_A1B2C3D4",
+        solicitante="persona@example.test",
+    )
+
+    assert result is None
 
 
 def test_falla_de_gcs_no_inserta_en_bigquery(fake_bq):

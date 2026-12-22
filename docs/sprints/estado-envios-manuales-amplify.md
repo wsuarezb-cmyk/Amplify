@@ -1,7 +1,7 @@
 # Envíos manuales — estado de Amplify y revisión del contrato
 
-**Fecha:** 2026-12-21
-**Estado:** captura backend y formulario frontend implementados; integración real y despliegue pendientes.
+**Fecha de actualización:** 2026-12-22
+**Estado:** las instrucciones actualizadas reportan las Fases 0–2 verificadas en producción; la Fase 3 está implementada y probada localmente, pendiente de publicación y aceptación integrada. La Fase 4 sigue bloqueada por el contrato de aprobación del proceso externo.
 
 Este documento registra la parte implementada en Amplify y contrasta el contrato conocido con
 `INSTRUCCIONES-BUILD-ENVIOS-MANUALES.md`, recibido para el repositorio `build-envios-manuales`.
@@ -11,8 +11,14 @@ La revisión es documental: no se inspeccionó el otro repositorio ni se ejecuta
 
 Amplify ya tiene el flujo de captura: obtiene catálogos, valida la solicitud y el `.xlsx`, lo sube
 a GCS y registra la solicitud junto con el evento inicial `RECIBIDO` en BigQuery. La interfaz
-presenta confirmación con `request_id`. No implementa la transformación del Excel, el QA ni el envío
-SFTP.
+presenta confirmación con `request_id`. El seguimiento lista las solicitudes del usuario autenticado
+y presenta su estado y línea de tiempo desde la bitácora. No implementa la transformación del Excel,
+el QA ni el envío SFTP.
+
+Las instrucciones actualizadas reportan que las Fases 0–2 fueron verificadas en producción el
+2026-12-22 (solicitud de prueba, objeto en el bucket, filas en BigQuery e idempotencia). Esta ejecución
+no repitió esas operaciones. La Fase 3 se validó localmente; no se desplegó ni se probó la lectura de
+la bitácora desde la identidad de runtime.
 
 Las instrucciones del repositorio de procesamiento tienen buenas salvaguardas y un flujo por fases
 adecuado. Sin embargo, su contrato está desactualizado en datos que el job necesita para leer la
@@ -64,7 +70,7 @@ definición del ambiente productivo y el acceso desde la identidad del job sigue
 | Dato | Contrato actual |
 |---|---|
 | Proyecto y dataset BigQuery | `bi-fcom-drmb-sell-in-sbx.automatizacion_envios`; el proyecto definitivo/productivo debe confirmarse. |
-| Bucket | `amplify-envios-manuales`, creado en `flb-rtl-3p-sx-reg-dev`, ubicación `US`. El acceso desde Cloud Run/Job no está probado. |
+| Bucket | `amplify-envios-manuales`, creado en `flb-rtl-3p-sx-reg-dev`, ubicación `US`. Las instrucciones actualizadas reportan escritura desde Cloud Run probada el 2026-12-22; no se revalidó en esta ejecución. |
 | Objeto | `gs://amplify-envios-manuales/solicitudes/{request_id}/original.xlsx`. |
 | Nombre original | Metadata del objeto GCS, clave `nombre_archivo_original`; no es columna de `solicitudes`. |
 | `request_id` | `REQ_YYYYMMDD_` más ocho caracteres hexadecimales en mayúsculas (`secrets.token_hex(4).upper()`). |
@@ -151,21 +157,20 @@ repositorio.
 | Fase | Estado |
 |---|---|
 | Amplify Fase 0 — reconocimiento | Completada y aprobada anteriormente. |
-| Amplify Fase 1 — backend de captura | Implementada; pruebas automatizadas aprobadas. Falta la prueba real desde Cloud Run a GCS/BigQuery. |
-| Amplify Fase 2 — frontend | Implementada y revisada localmente con datos ficticios. Falta despliegue y aceptación integrada en desarrollo. |
-| Amplify Fase 3 — seguimiento | Pendiente. |
-| Amplify Fase 4 — QA y aprobación | Pendiente; necesaria antes de habilitar envíos reales. |
+| Amplify Fase 1 — backend de captura | Implementada; las instrucciones actualizadas reportan verificación de producción el 2026-12-22. No se repitió en esta ejecución. |
+| Amplify Fase 2 — frontend | Implementada; las instrucciones actualizadas reportan verificación de producción el 2026-12-22. No se repitió en esta ejecución. |
+| Amplify Fase 3 — seguimiento | Implementada localmente y cubierta por pruebas; pendiente de despliegue, aceptación integrada y validar permisos de lectura de la bitácora desde el runtime. |
+| Amplify Fase 4 — QA y aprobación | Pendiente; no iniciar hasta que el repositorio de procesamiento defina el evento de aprobación y sus campos. |
 | Build Fase 0 — reconocimiento | Pendiente de ejecutarse en el repositorio `build-envios-manuales` y aprobarse. |
 | Build Fases 1–5 | Pendientes; respetar el orden y las aprobaciones de sus instrucciones. |
 
-Validaciones previamente ejecutadas:
+Validaciones locales de esta actualización:
 
-- Backend: suite completa, `209 passed`; luego de un ajuste acotado, `10` pruebas focalizadas
-  pasaron. Importación de `backend.main` correcta.
-- Frontend: `69` pruebas pasaron y `npm run build` finalizó correctamente.
-- Interfaz verificada en local con una API ficticia y un `request_id` ficticio.
-- La prueba de subida realizada desde Cloud Shell solo verificó la identidad de Cloud Shell; no
-  prueba permisos del runtime de Cloud Run.
+- Backend: suite completa, `230 passed` usando `C:\Data\Comunicaciones\Flujo calendario\.venv\Scripts\python.exe`.
+- Frontend: `70` pruebas pasaron y `npm run build` finalizó correctamente; advertencia existente por tamaño de chunk.
+- Se intentó `dry_run` de las consultas de listado y detalle, pero no se pudo completar: en este equipo no hay credenciales ADC (`DefaultCredentialsError`). No se intentó iniciar sesión ni se accedió a `backend/.env`.
+- `git diff --check` pasó. Se instaló `python-multipart==0.0.34` solo en el entorno virtual indicado para habilitar las pruebas del router; no se modificó el manifiesto.
+- Las verificaciones de producción de captura mencionadas arriba provienen de las instrucciones actualizadas y no fueron repetidas en esta ejecución.
 
 ## Seguridad y límites
 

@@ -3,6 +3,33 @@ export const ENVIOS_MAX_NOMBRE_LENGTH = 64;
 
 const NOMBRE_ENVIO_PATTERN = /^[A-Za-z0-9_-]+$/;
 
+const ESTADO_LABELS = {
+  RECIBIDO: 'En cola para procesamiento',
+  CARGADO: 'Archivo cargado',
+  QA_OK: 'QA aprobado',
+  QA_ALERTA: 'QA con alertas',
+  QA_ERROR: 'Error en QA',
+  ERROR: 'Error de procesamiento',
+  SUBIDO: 'Enviado',
+  ERROR_ENVIO: 'Error de envío',
+};
+
+const ESTADO_MESSAGES = {
+  RECIBIDO: 'La solicitud está en cola y será procesada en el siguiente ciclo.',
+  QA_ALERTA: 'Se detectaron alertas de QA; la solicitud requiere revisión.',
+  QA_ERROR: 'El proceso de QA encontró errores. Contacta al equipo de soporte.',
+  ERROR: 'No se pudo procesar la solicitud. Contacta al equipo de soporte.',
+  ERROR_ENVIO: 'No se pudo completar el envío. Contacta al equipo de soporte.',
+};
+
+export function etiquetaEstadoEnvio(estado) {
+  return ESTADO_LABELS[estado] ?? estado ?? 'Estado no disponible';
+}
+
+export function mensajeEstadoEnvio(estado) {
+  return ESTADO_MESSAGES[estado] ?? '';
+}
+
 export function validarSolicitudEnvio({ form, file, catalogos }) {
   const errors = {};
   const nombreEnvio = String(form.nombre_envio ?? '').trim();

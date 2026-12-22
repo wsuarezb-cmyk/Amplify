@@ -288,6 +288,14 @@ export function getEnviosCatalogos() {
   return api.get('/api/envios/catalogos');
 }
 
+export function getEnviosSolicitudes({ limit = 25, offset = 0 } = {}) {
+  return api.get('/api/envios/solicitudes', { limit, offset });
+}
+
+export function getEnviosSolicitud(requestId) {
+  return api.get(`/api/envios/solicitudes/${encodeURIComponent(requestId)}`);
+}
+
 export function createEnviosSolicitud(formData, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();

@@ -1,6 +1,7 @@
 import logging
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from google.api_core.exceptions import GoogleAPICallError
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 
 from backend.config import get_settings
 from backend.connectors.gcs_connector import GCSConnector
@@ -8,7 +9,9 @@ from backend.dependencies import get_bq, get_current_user
 from backend.models.auth import UserContext
 from backend.models.envios_manuales import (
     EnvioSolicitudResponse,
+    EnvioSolicitudDetalle,
     EnviosCatalogosResponse,
+    EnviosSolicitudesResponse,
 )
 from backend.services.envios_manuales.archivo import validar_archivo_xlsx
 from backend.services.envios_manuales.catalogos import obtener_catalogos
@@ -33,6 +36,56 @@ def _get_service() -> EnviosManualesService:
 @router.get("/catalogos", response_model=EnviosCatalogosResponse)
 def get_catalogos(user: UserContext = Depends(get_current_user)):
     return obtener_catalogos()
+
+
+@router.get("/solicitudes", response_model=EnviosSolicitudesResponse)
+def list_solicitudes(
+    limit: int = Query(default=25, ge=1, le=50),
+    offset: int = Query(default=0, ge=0),
+    user: UserContext = Depends(get_current_user),
+):
+    try:
+        return _get_service().listar_solicitudes(
+            solicitante=user.email,
+            limit=limit,
+            offset=offset,
+        )
+    except GoogleAPICallError as exc:
+        logger.error(
+            "Error listando solicitudes de Envíos manuales (tipo=%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="No se pudieron cargar las solicitudes.",
+        ) from exc
+
+
+@router.get(
+    "/solicitudes/{request_id}",
+    response_model=EnvioSolicitudDetalle,
+)
+def get_solicitud(
+    request_id: str,
+    user: UserContext = Depends(get_current_user),
+):
+    try:
+        solicitud = _get_service().obtener_solicitud(
+            request_id=request_id,
+            solicitante=user.email,
+        )
+    except GoogleAPICallError as exc:
+        logger.error(
+            "Error consultando solicitud de Envíos manuales (tipo=%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="No se pudo cargar el detalle de la solicitud.",
+        ) from exc
+    if solicitud is None:
+        raise HTTPException(status_code=404, detail="Solicitud no encontrada.")
+    return solicitud
 
 
 @router.post(

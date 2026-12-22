@@ -13,7 +13,7 @@ publicación, y Trace para el seguimiento en Looker Studio.
 | **Reportería** | Dashboard con filtros cruzados, vistas ejecutiva/operativa, drilldown y descarga CSV. Incluye Diagnóstico IA cuando Kairos está configurado. | Disponible. |
 | **Calibración** | Evaluación humana en dos pasos: voto ciego y confirmación frente a SAACA. | Disponible para rol AUDITOR o superior. |
 | **Glosario** | Catálogo de criterios vigente e historial, con descripción de cómo evalúa SAACA. | Disponible para todos los roles. |
-| **Envíos manuales** | Formulario para registrar una solicitud y adjuntar un archivo `.xlsx`. | Formulario implementado; integración y despliegue pendientes. Seguimiento y QA pendientes. |
+| **Envíos manuales** | Registra solicitudes `.xlsx` y permite consultar su estado e historial. | Captura y seguimiento implementados; Fases 0–2 reportadas como verificadas en producción en las instrucciones del módulo. Fase 3 pendiente de publicación y aceptación integrada; QA/aprobación pendientes. |
 
 ---
 
@@ -73,10 +73,15 @@ Todos los endpoints requieren usuario autenticado. No hay restricción por rol p
 
 - Permite a usuarios autenticados registrar una solicitud con área, nombre del envío y template,
   MID, hoja del Excel y un único archivo `.xlsx` de hasta 20 MB. El país se deriva del MID.
-- La interfaz envía los datos al backend, que registra la solicitud y devuelve su `request_id`
-  cuando GCS y BigQuery están configurados. No transforma el archivo ni ejecuta QA o envíos a
-  Marketing Cloud. La integración real y el despliegue deben validarse con un archivo ficticio;
-  la vista de seguimiento se implementará en una fase posterior.
+- Amplify registra la solicitud y el evento inicial `RECIBIDO`; la lista y el detalle muestran
+  únicamente las solicitudes del usuario autenticado y su línea de tiempo, sin exponer el texto
+  libre de la bitácora. La vista ofrece actualización manual y explica `RECIBIDO` como “En cola
+  para procesamiento”.
+- Las instrucciones actualizadas reportan las Fases 0–2 verificadas en producción el 2026-12-22.
+  La Fase 3 está implementada localmente, pero aún requiere publicación y aceptación integrada.
+  Amplify no transforma el archivo ni ejecuta QA o envíos a Marketing Cloud; la Fase 4 depende
+  del contrato de aprobación del proceso externo.
+- Detalle de decisiones, verificaciones y pendientes: [estado de Envíos manuales](docs/sprints/estado-envios-manuales-amplify.md).
 
 ### Módulos de calidad SAACA
 

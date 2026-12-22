@@ -8,7 +8,13 @@ from google.cloud.bigquery import ScalarQueryParameter
 from backend.config import Settings
 from backend.connectors.bigquery_connector import BigQueryConnector
 from backend.connectors.gcs_connector import GCSConnector
-from backend.models.envios_manuales import EnvioSolicitudResponse
+from backend.models.envios_manuales import (
+    EnvioEstadoEvent,
+    EnvioSolicitudDetalle,
+    EnvioSolicitudListItem,
+    EnvioSolicitudResponse,
+    EnviosSolicitudesResponse,
+)
 from backend.services.envios_manuales.archivo import ArchivoXlsxValidado
 from backend.services.envios_manuales.campos import validar_nombre_envio
 from backend.services.envios_manuales.catalogos import AREAS, obtener_mid
@@ -157,6 +163,99 @@ COMMIT TRANSACTION;"""
             estado="RECIBIDO",
             created_at=created_at,
             existente=False,
+        )
+
+    def listar_solicitudes(
+        self,
+        *,
+        solicitante: str,
+        limit: int,
+        offset: int,
+    ) -> EnviosSolicitudesResponse:
+        rows = self.bq.query(
+            f"""WITH ultimo_evento AS (
+  SELECT
+    request_id,
+    estado,
+    ts,
+    ROW_NUMBER() OVER (PARTITION BY request_id ORDER BY ts DESC) AS numero
+  FROM `{self.bitacora_table}`
+)
+SELECT
+  s.request_id,
+  s.nombre_envio,
+  s.area,
+  s.pais,
+  s.mid,
+  s.created_at,
+  e.estado,
+  e.ts AS estado_ts
+FROM `{self.solicitudes_table}` AS s
+LEFT JOIN ultimo_evento AS e
+  ON e.request_id = s.request_id
+  AND e.numero = 1
+WHERE s.solicitante = @solicitante
+ORDER BY s.created_at DESC
+LIMIT @limit OFFSET @offset""",
+            params=[
+                ScalarQueryParameter("solicitante", "STRING", solicitante),
+                ScalarQueryParameter("limit", "INT64", limit + 1),
+                ScalarQueryParameter("offset", "INT64", offset),
+            ],
+        )
+        has_more = len(rows) > limit
+        items = [
+            EnvioSolicitudListItem(**row)
+            for row in rows[:limit]
+        ]
+        return EnviosSolicitudesResponse(items=items, has_more=has_more)
+
+    def obtener_solicitud(
+        self,
+        *,
+        request_id: str,
+        solicitante: str,
+    ) -> EnvioSolicitudDetalle | None:
+        rows = self.bq.query(
+            f"""SELECT
+  s.request_id,
+  s.nombre_envio,
+  s.area,
+  s.pais,
+  s.mid,
+  s.created_at,
+  b.estado,
+  b.ts AS estado_ts
+FROM `{self.solicitudes_table}` AS s
+LEFT JOIN `{self.bitacora_table}` AS b
+  ON b.request_id = s.request_id
+WHERE s.request_id = @request_id
+  AND s.solicitante = @solicitante
+ORDER BY b.ts ASC""",
+            params=[
+                ScalarQueryParameter("request_id", "STRING", request_id),
+                ScalarQueryParameter("solicitante", "STRING", solicitante),
+            ],
+        )
+        if not rows:
+            return None
+
+        eventos = [
+            EnvioEstadoEvent(estado=row["estado"], ts=row.get("estado_ts"))
+            for row in rows
+            if row.get("estado")
+        ]
+        latest_event = eventos[-1] if eventos else None
+        return EnvioSolicitudDetalle(
+            request_id=rows[0]["request_id"],
+            nombre_envio=rows[0].get("nombre_envio"),
+            area=rows[0].get("area"),
+            pais=rows[0].get("pais"),
+            mid=rows[0].get("mid"),
+            created_at=rows[0]["created_at"],
+            estado=latest_event.estado if latest_event else None,
+            estado_ts=latest_event.ts if latest_event else None,
+            eventos=eventos,
         )
 
     def _find_idempotent_request(

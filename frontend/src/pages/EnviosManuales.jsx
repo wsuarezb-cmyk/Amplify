@@ -1,10 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { CheckmarkCircleRegular, DocumentRegular } from '@fluentui/react-icons';
+import {
+  ArrowClockwiseRegular,
+  CheckmarkCircleRegular,
+  DocumentRegular,
+} from '@fluentui/react-icons';
 import {
   createEnviosSolicitud,
   getEnviosCatalogos,
+  getEnviosSolicitud,
+  getEnviosSolicitudes,
 } from '../services/api.js';
-import { validarSolicitudEnvio } from '../utils/enviosManuales.js';
+import {
+  etiquetaEstadoEnvio,
+  mensajeEstadoEnvio,
+  validarSolicitudEnvio,
+} from '../utils/enviosManuales.js';
 import './EnviosManuales.css';
 
 const EMPTY_FORM = {
@@ -20,7 +30,18 @@ function formatFileSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatDateTime(value) {
+  if (!value) return 'Fecha no disponible';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'Fecha no disponible';
+  return new Intl.DateTimeFormat('es-CL', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(date);
+}
+
 export default function EnviosManuales() {
+  const [activeView, setActiveView] = useState('form');
   const [form, setForm] = useState(EMPTY_FORM);
   const [file, setFile] = useState(null);
   const [catalogos, setCatalogos] = useState(null);
@@ -32,7 +53,16 @@ export default function EnviosManuales() {
   const [submission, setSubmission] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [requests, setRequests] = useState([]);
+  const [requestsLoading, setRequestsLoading] = useState(false);
+  const [requestsError, setRequestsError] = useState('');
+  const [requestsHasMore, setRequestsHasMore] = useState(false);
+  const [selectedRequestId, setSelectedRequestId] = useState(null);
+  const [selectedRequest, setSelectedRequest] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState('');
   const submittingRef = useRef(false);
+  const detailRequestRef = useRef(0);
   const fileInputRef = useRef(null);
 
   useEffect(() => {
@@ -54,6 +84,53 @@ export default function EnviosManuales() {
 
   const selectedMid = catalogos?.mids?.find(mid => mid.mid_id === form.mid_id);
   const formDisabled = submitting || catalogosLoading || Boolean(catalogosError);
+
+  async function loadRequests({ append = false } = {}) {
+    setRequestsLoading(true);
+    setRequestsError('');
+    const offset = append ? requests.length : 0;
+    try {
+      const result = await getEnviosSolicitudes({ limit: 25, offset });
+      setRequests(current => append ? [...current, ...result.items] : result.items);
+      setRequestsHasMore(result.has_more);
+      return true;
+    } catch (error) {
+      setRequestsError(error.message || 'No se pudieron cargar las solicitudes.');
+      return false;
+    } finally {
+      setRequestsLoading(false);
+    }
+  }
+
+  async function loadRequestDetail(requestId) {
+    const currentRequest = ++detailRequestRef.current;
+    setSelectedRequestId(requestId);
+    setSelectedRequest(null);
+    setDetailLoading(true);
+    setDetailError('');
+    try {
+      const detail = await getEnviosSolicitud(requestId);
+      if (currentRequest === detailRequestRef.current) setSelectedRequest(detail);
+    } catch (error) {
+      if (currentRequest === detailRequestRef.current) {
+        setDetailError(error.message || 'No se pudo cargar el historial de la solicitud.');
+      }
+    } finally {
+      if (currentRequest === detailRequestRef.current) setDetailLoading(false);
+    }
+  }
+
+  async function refreshTracking() {
+    const refreshed = await loadRequests();
+    if (refreshed && selectedRequestId) await loadRequestDetail(selectedRequestId);
+  }
+
+  function openTracking() {
+    setActiveView('tracking');
+    setSelectedRequestId(null);
+    setSelectedRequest(null);
+    void loadRequests();
+  }
 
   function updateForm(event) {
     const { name, value } = event.target;
@@ -119,7 +196,28 @@ export default function EnviosManuales() {
         </div>
       </header>
 
-      {catalogosError && (
+      <div className="envios-tabs" role="tablist" aria-label="Envíos manuales">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeView === 'form'}
+          className={activeView === 'form' ? 'active' : ''}
+          onClick={() => setActiveView('form')}
+        >
+          Nueva solicitud
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeView === 'tracking'}
+          className={activeView === 'tracking' ? 'active' : ''}
+          onClick={openTracking}
+        >
+          Mis solicitudes
+        </button>
+      </div>
+
+      {activeView === 'form' && catalogosError && (
         <div className="envios-message error" role="alert">
           <span>{catalogosError}</span>
           <button type="button" onClick={() => setCatalogosAttempt(value => value + 1)}>
@@ -128,7 +226,110 @@ export default function EnviosManuales() {
         </div>
       )}
 
-      {submission ? (
+      {activeView === 'tracking' ? (
+        <section className="envios-tracking">
+          <div className="envios-tracking-heading">
+            <div>
+              <h2>Mis solicitudes</h2>
+              <p>Los estados se actualizan cuando el proceso externo registra un nuevo evento.</p>
+            </div>
+            <button
+              type="button"
+              className="envios-secondary"
+              onClick={refreshTracking}
+              disabled={requestsLoading}
+            >
+              <ArrowClockwiseRegular />
+              {requestsLoading ? 'Actualizando…' : 'Actualizar estados'}
+            </button>
+          </div>
+
+          {requestsError && <p className="envios-message error" role="alert">{requestsError}</p>}
+          {requestsLoading && requests.length === 0 && (
+            <p className="envios-loading" role="status">Cargando tus solicitudes…</p>
+          )}
+          {!requestsLoading && !requestsError && requests.length === 0 && (
+            <p className="envios-empty">Aún no tienes solicitudes registradas.</p>
+          )}
+
+          {requests.length > 0 && (
+            <div className="envios-tracking-layout">
+              <div className="envios-request-list" aria-label="Solicitudes registradas">
+                {requests.map(request => (
+                  <button
+                    type="button"
+                    key={request.request_id}
+                    className={`envios-request-item${selectedRequestId === request.request_id ? ' active' : ''}`}
+                    onClick={() => loadRequestDetail(request.request_id)}
+                  >
+                    <span className="envios-request-item-top">
+                      <strong>{request.nombre_envio || 'Solicitud manual'}</strong>
+                      <span className="envios-state">{etiquetaEstadoEnvio(request.estado)}</span>
+                    </span>
+                    <code>{request.request_id}</code>
+                    <span>{[request.area, request.pais, request.mid].filter(Boolean).join(' · ')}</span>
+                    <small>Creada: {formatDateTime(request.created_at)}</small>
+                  </button>
+                ))}
+                {requestsHasMore && (
+                  <button
+                    type="button"
+                    className="envios-load-more"
+                    onClick={() => loadRequests({ append: true })}
+                    disabled={requestsLoading}
+                  >
+                    {requestsLoading ? 'Cargando…' : 'Ver más solicitudes'}
+                  </button>
+                )}
+              </div>
+
+              <section className="envios-history" aria-live="polite">
+                {!selectedRequestId && (
+                  <p className="envios-empty">Selecciona una solicitud para ver su línea de tiempo.</p>
+                )}
+                {detailLoading && <p className="envios-loading" role="status">Cargando historial…</p>}
+                {detailError && <p className="envios-message error" role="alert">{detailError}</p>}
+                {selectedRequest && (
+                  <>
+                    <div className="envios-history-heading">
+                      <div>
+                        <code>{selectedRequest.request_id}</code>
+                        <h3>{selectedRequest.nombre_envio || 'Solicitud manual'}</h3>
+                        <p>{[selectedRequest.area, selectedRequest.pais, selectedRequest.mid].filter(Boolean).join(' · ')}</p>
+                      </div>
+                      <span className="envios-state">{etiquetaEstadoEnvio(selectedRequest.estado)}</span>
+                    </div>
+                    {mensajeEstadoEnvio(selectedRequest.estado) && (
+                      <p className="envios-state-message" role="status">
+                        {mensajeEstadoEnvio(selectedRequest.estado)}
+                      </p>
+                    )}
+                    <h4>Línea de tiempo</h4>
+                    {selectedRequest.eventos.length ? (
+                      <ol className="envios-timeline">
+                        {selectedRequest.eventos.map((event, index) => (
+                          <li key={`${event.estado}-${event.ts || index}`}>
+                            <span className="envios-timeline-dot" />
+                            <div>
+                              <strong>{etiquetaEstadoEnvio(event.estado)}</strong>
+                              <time>{formatDateTime(event.ts)}</time>
+                              {mensajeEstadoEnvio(event.estado) && (
+                                <p>{mensajeEstadoEnvio(event.estado)}</p>
+                              )}
+                            </div>
+                          </li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <p className="envios-empty">No hay eventos de estado registrados.</p>
+                    )}
+                  </>
+                )}
+              </section>
+            </div>
+          )}
+        </section>
+      ) : submission ? (
         <section className="envios-confirmation" role="status" aria-live="polite">
           <CheckmarkCircleRegular className="envios-confirmation-icon" />
           <p className="envios-eyebrow">SOLICITUD RECIBIDA</p>

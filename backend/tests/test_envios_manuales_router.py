@@ -8,7 +8,13 @@ from fastapi.testclient import TestClient
 
 from backend.dependencies import get_current_user
 from backend.models.auth import UserContext
-from backend.models.envios_manuales import EnvioSolicitudResponse
+from backend.models.envios_manuales import (
+    EnvioEstadoEvent,
+    EnvioSolicitudDetalle,
+    EnvioSolicitudListItem,
+    EnvioSolicitudResponse,
+    EnviosSolicitudesResponse,
+)
 from backend.routers import envios_manuales
 from backend.services.envios_manuales.catalogos import obtener_catalogos
 
@@ -36,6 +42,101 @@ def test_catalogos_contienen_areas_y_mids_compartidos():
     assert len(catalogos.mids) == 7
     assert catalogos.mids[1].mid_id == "520002550"
     assert catalogos.mids[1].pais == "CL"
+
+
+def test_get_solicitudes_lista_solo_la_identidad_autenticada(monkeypatch):
+    user = UserContext(
+        user_id="test-user",
+        email="iap.user@example.test",
+        full_name="Usuario Prueba",
+        role="VIEWER",
+    )
+    captured = {}
+
+    class FakeService:
+        def listar_solicitudes(self, **kwargs):
+            captured.update(kwargs)
+            return EnviosSolicitudesResponse(
+                items=[
+                    EnvioSolicitudListItem(
+                        request_id="REQ_20261221_A1B2C3D4",
+                        nombre_envio="ENVIO_2026",
+                        created_at=datetime(2026, 12, 21, tzinfo=timezone.utc),
+                        estado="RECIBIDO",
+                    )
+                ],
+                has_more=False,
+            )
+
+    monkeypatch.setattr(envios_manuales, "_get_service", lambda: FakeService())
+    response = TestClient(_app(user)).get("/api/envios/solicitudes?limit=10&offset=0")
+
+    assert response.status_code == 200
+    assert response.json()["items"][0]["request_id"] == "REQ_20261221_A1B2C3D4"
+    assert response.json()["has_more"] is False
+    assert captured == {
+        "solicitante": "iap.user@example.test",
+        "limit": 10,
+        "offset": 0,
+    }
+
+
+def test_get_solicitud_retorna_linea_de_tiempo(monkeypatch):
+    user = UserContext(
+        user_id="test-user",
+        email="iap.user@example.test",
+        full_name="Usuario Prueba",
+        role="VIEWER",
+    )
+    captured = {}
+
+    class FakeService:
+        def obtener_solicitud(self, **kwargs):
+            captured.update(kwargs)
+            created_at = datetime(2026, 12, 21, tzinfo=timezone.utc)
+            return EnvioSolicitudDetalle(
+                request_id="REQ_20261221_A1B2C3D4",
+                nombre_envio="ENVIO_2026",
+                created_at=created_at,
+                estado="RECIBIDO",
+                estado_ts=created_at,
+                eventos=[EnvioEstadoEvent(estado="RECIBIDO", ts=created_at)],
+            )
+
+    monkeypatch.setattr(envios_manuales, "_get_service", lambda: FakeService())
+    response = TestClient(_app(user)).get(
+        "/api/envios/solicitudes/REQ_20261221_A1B2C3D4"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["eventos"] == [
+        {"estado": "RECIBIDO", "ts": "2026-12-21T00:00:00Z"}
+    ]
+    assert captured == {
+        "request_id": "REQ_20261221_A1B2C3D4",
+        "solicitante": "iap.user@example.test",
+    }
+
+
+def test_get_solicitud_ajena_responde_404(monkeypatch):
+    user = UserContext(
+        user_id="test-user",
+        email="iap.user@example.test",
+        full_name="Usuario Prueba",
+        role="VIEWER",
+    )
+
+    class FakeService:
+        def obtener_solicitud(self, **kwargs):
+            return None
+
+    monkeypatch.setattr(envios_manuales, "_get_service", lambda: FakeService())
+    response = TestClient(_app(user)).get(
+        "/api/envios/solicitudes/REQ_20261221_A1B2C3D4"
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Solicitud no encontrada."
 
 
 def test_post_usa_identidad_autenticada_y_acepta_un_xlsx(monkeypatch):

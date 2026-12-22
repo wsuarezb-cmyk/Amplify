@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ENVIOS_MAX_FILE_BYTES,
+  etiquetaEstadoEnvio,
+  mensajeEstadoEnvio,
   validarSolicitudEnvio,
 } from './enviosManuales.js';
 
@@ -17,6 +19,15 @@ const form = {
   sheet_name: 'Hoja1',
 };
 const archivo = { name: 'solicitud.xlsx', size: 1024 };
+
+test('interpreta los estados de Envíos y explica los errores y la cola', () => {
+  assert.equal(etiquetaEstadoEnvio('RECIBIDO'), 'En cola para procesamiento');
+  assert.match(mensajeEstadoEnvio('RECIBIDO'), /siguiente ciclo/);
+  assert.match(mensajeEstadoEnvio('ERROR'), /soporte/);
+  assert.match(mensajeEstadoEnvio('QA_ERROR'), /QA/);
+  assert.equal(etiquetaEstadoEnvio('ESTADO_NUEVO'), 'ESTADO_NUEVO');
+  assert.equal(mensajeEstadoEnvio('CARGADO'), '');
+});
 
 test('acepta los datos de solicitud y archivo válidos', () => {
   assert.deepEqual(validarSolicitudEnvio({ form, file: archivo, catalogos }), {});
