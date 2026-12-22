@@ -173,28 +173,32 @@ COMMIT TRANSACTION;"""
         created_at: datetime,
     ) -> dict | None:
         rows = self.bq.query(
-            f"""SELECT
-  s.request_id,
-  s.created_at,
-  (
-    SELECT b.estado
-    FROM `{self.bitacora_table}` AS b
-    WHERE b.request_id = s.request_id
-    ORDER BY b.ts DESC
-    LIMIT 1
-  ) AS estado
-FROM `{self.solicitudes_table}` AS s
-WHERE s.solicitante = @solicitante
-  AND s.nombre_envio = @nombre_envio
-  AND s.area = @area
-  AND s.pais = @pais
-  AND s.mid = @mid
-  AND s.sheet_name = @sheet_name
-  AND s.file_hash = @file_hash
-  AND JSON_VALUE(s.extras, '$.nombre_template') = @nombre_template
-  AND s.created_at >= TIMESTAMP_SUB(@created_at, INTERVAL 4 HOUR)
-  AND s.created_at <= @created_at
-ORDER BY s.created_at DESC
+            f"""WITH candidata AS (
+  SELECT
+    s.request_id,
+    s.created_at
+  FROM `{self.solicitudes_table}` AS s
+  WHERE s.solicitante = @solicitante
+    AND s.nombre_envio = @nombre_envio
+    AND s.area = @area
+    AND s.pais = @pais
+    AND s.mid = @mid
+    AND s.sheet_name = @sheet_name
+    AND s.file_hash = @file_hash
+    AND JSON_VALUE(s.extras, '$.nombre_template') = @nombre_template
+    AND s.created_at >= TIMESTAMP_SUB(@created_at, INTERVAL 4 HOUR)
+    AND s.created_at <= @created_at
+  ORDER BY s.created_at DESC
+  LIMIT 1
+)
+SELECT
+  c.request_id,
+  c.created_at,
+  b.estado
+FROM candidata AS c
+LEFT JOIN `{self.bitacora_table}` AS b
+  ON b.request_id = c.request_id
+ORDER BY b.ts DESC
 LIMIT 1""",
             params=[
                 ScalarQueryParameter("solicitante", "STRING", solicitante),

@@ -119,7 +119,36 @@ def test_solicitud_repetida_en_ventana_devuelve_existente_sin_subir():
     )
     assert storage.uploads == []
     assert fake_bq.transactions == []
-    assert "INTERVAL 4 HOUR" in fake_bq.queries[0][0]
+    query = fake_bq.queries[0][0]
+    assert "INTERVAL 4 HOUR" in query
+    assert "WITH candidata AS" in query
+    assert "LEFT JOIN `test-project.automatizacion_envios.bitacora_solicitudes`" in query
+    assert "ORDER BY b.ts DESC" in query
+    assert "(SELECT b.estado" not in query
+
+
+def test_solicitud_repetida_sin_estado_en_bitacora_falla():
+    created_at = datetime(2026, 12, 15, tzinfo=timezone.utc)
+    fake_bq = FakeBQ([[{
+        "request_id": "REQ_20261215_A1B2C3D4",
+        "created_at": created_at,
+        "estado": None,
+    }]])
+    storage = FakeStorage()
+
+    with pytest.raises(RuntimeError, match="no tiene un estado en la bitácora"):
+        _service(fake_bq, storage).crear_solicitud(
+            nombre_envio="ENVIO_2026",
+            nombre_template="Template uno",
+            area="CRM",
+            mid_id="520000687",
+            sheet_name="Hoja 1",
+            archivo=ARCHIVO,
+            solicitante="persona@example.test",
+        )
+
+    assert storage.uploads == []
+    assert fake_bq.transactions == []
 
 
 def test_falla_de_gcs_no_inserta_en_bigquery(fake_bq):
