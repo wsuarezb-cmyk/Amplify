@@ -110,7 +110,7 @@ class EnviosManualesService:
             ScalarQueryParameter("solicitante", "STRING", solicitante),
             ScalarQueryParameter(
                 "extras",
-                "JSON",
+                "STRING",
                 json.dumps({"nombre_template": nombre_template}, ensure_ascii=False),
             ),
             ScalarQueryParameter("form_version", "INT64", 2),
@@ -127,7 +127,7 @@ INSERT INTO `{self.solicitudes_table}` (
   file_hash, solicitante, extras, form_version, created_at
 ) VALUES (
   @request_id, @nombre_envio, @area, @pais, @mid, @sheet_name, @gcs_uri,
-  @file_hash, @solicitante, @extras, @form_version, @created_at
+  @file_hash, @solicitante, PARSE_JSON(@extras), @form_version, @created_at
 );
 INSERT INTO `{self.bitacora_table}` ({_BITACORA_COLUMNS})
 VALUES (

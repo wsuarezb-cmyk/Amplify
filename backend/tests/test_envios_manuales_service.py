@@ -89,6 +89,9 @@ def test_crear_inserta_solicitud_y_evento_en_transaccion(fake_bq, monkeypatch):
     assert param_values(params, "estado") == "RECIBIDO"
     assert param_values(params, "form_version") == 2
     assert param_values(params, "extras") == '{"nombre_template": "Template uno"}'
+    assert "PARSE_JSON(@extras)" in sql
+    extras_parameter = next(param for param in params if param.name == "extras")
+    assert extras_parameter.type_ == "STRING"
     assert "@solicitante" in fake_bq.queries[0][0]
 
 
