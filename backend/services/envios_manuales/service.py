@@ -39,6 +39,21 @@ def _sanitize_bitacora_detail(detail: str | None) -> str | None:
     return masked[:_MAX_BITACORA_DETAIL_CHARS]
 
 
+def _manual_decision(estado: str, detalle: str | None) -> str | None:
+    if estado == "QA_ALERTA" and (detalle or "").startswith("Aprobado manualmente por "):
+        return "APROBAR"
+    if estado == "RECHAZADO" and (detalle or "").startswith("Rechazado manualmente por "):
+        return "RECHAZAR"
+    return None
+
+
+def _list_item_from_row(row: dict) -> EnvioSolicitudListItem:
+    values = dict(row)
+    detail = values.pop("estado_detalle", None)
+    values["decision_manual"] = _manual_decision(values.get("estado"), detail)
+    return EnvioSolicitudListItem(**values)
+
+
 class EnvioCompensacionError(RuntimeError):
     pass
 
@@ -191,6 +206,7 @@ COMMIT TRANSACTION;"""
     request_id,
     estado,
     ts,
+    detalle,
     ROW_NUMBER() OVER (PARTITION BY request_id ORDER BY ts DESC) AS numero
   FROM `{self.bitacora_table}`
 )
@@ -202,7 +218,8 @@ SELECT
   s.mid,
   s.created_at,
   e.estado,
-  e.ts AS estado_ts
+  e.ts AS estado_ts,
+  e.detalle AS estado_detalle
 FROM `{self.solicitudes_table}` AS s
 LEFT JOIN ultimo_evento AS e
   ON e.request_id = s.request_id
@@ -217,10 +234,53 @@ LIMIT @limit OFFSET @offset""",
             ],
         )
         has_more = len(rows) > limit
-        items = [
-            EnvioSolicitudListItem(**row)
-            for row in rows[:limit]
-        ]
+        items = [_list_item_from_row(row) for row in rows[:limit]]
+        return EnviosSolicitudesResponse(items=items, has_more=has_more)
+
+    def listar_solicitudes_por_decidir(
+        self,
+        *,
+        limit: int,
+        offset: int,
+    ) -> EnviosSolicitudesResponse:
+        rows = self.bq.query(
+            f"""WITH ultimo_evento AS (
+  SELECT
+    request_id,
+    estado,
+    ts,
+    detalle,
+    ROW_NUMBER() OVER (PARTITION BY request_id ORDER BY ts DESC) AS numero
+  FROM `{self.bitacora_table}`
+)
+SELECT
+  s.request_id,
+  s.nombre_envio,
+  s.area,
+  s.pais,
+  s.mid,
+  s.created_at,
+  e.estado,
+  e.ts AS estado_ts,
+  e.detalle AS estado_detalle
+FROM `{self.solicitudes_table}` AS s
+JOIN ultimo_evento AS e
+  ON e.request_id = s.request_id
+  AND e.numero = 1
+WHERE e.estado IN ('QA_ERROR', 'QA_ALERTA')
+  AND NOT (
+    e.estado = 'QA_ALERTA'
+    AND STARTS_WITH(COALESCE(e.detalle, ''), 'Aprobado manualmente por ')
+  )
+ORDER BY s.created_at DESC
+LIMIT @limit OFFSET @offset""",
+            params=[
+                ScalarQueryParameter("limit", "INT64", limit + 1),
+                ScalarQueryParameter("offset", "INT64", offset),
+            ],
+        )
+        has_more = len(rows) > limit
+        items = [_list_item_from_row(row) for row in rows[:limit]]
         return EnviosSolicitudesResponse(items=items, has_more=has_more)
 
     def obtener_solicitud(
@@ -228,6 +288,8 @@ LIMIT @limit OFFSET @offset""",
         *,
         request_id: str,
         solicitante: str,
+        ver_todas: bool = False,
+        es_admin: bool = False,
     ) -> EnvioSolicitudDetalle | None:
         rows = self.bq.query(
             f"""SELECT
@@ -244,26 +306,38 @@ FROM `{self.solicitudes_table}` AS s
 LEFT JOIN `{self.bitacora_table}` AS b
   ON b.request_id = s.request_id
 WHERE s.request_id = @request_id
-  AND s.solicitante = @solicitante
+  AND (@ver_todas OR s.solicitante = @solicitante)
 ORDER BY b.ts ASC""",
             params=[
                 ScalarQueryParameter("request_id", "STRING", request_id),
                 ScalarQueryParameter("solicitante", "STRING", solicitante),
+                ScalarQueryParameter("ver_todas", "BOOL", ver_todas),
             ],
         )
         if not rows:
             return None
 
-        eventos = [
-            EnvioEstadoEvent(
-                estado=row["estado"],
-                ts=row.get("estado_ts"),
-                detalle=_sanitize_bitacora_detail(row.get("evento_detalle")),
+        eventos = []
+        for row in rows:
+            if not row.get("estado"):
+                continue
+            detail = _sanitize_bitacora_detail(row.get("evento_detalle"))
+            eventos.append(
+                EnvioEstadoEvent(
+                    estado=row["estado"],
+                    ts=row.get("estado_ts"),
+                    detalle=detail,
+                    decision_manual=_manual_decision(row["estado"], detail),
+                )
             )
-            for row in rows
-            if row.get("estado")
-        ]
         latest_event = eventos[-1] if eventos else None
+        estado_decidible = latest_event and latest_event.estado in {"QA_ERROR", "QA_ALERTA"}
+        puede_decidir = bool(
+            es_admin
+            and estado_decidible
+            and latest_event.ts is not None
+            and latest_event.decision_manual != "APROBAR"
+        )
         return EnvioSolicitudDetalle(
             request_id=rows[0]["request_id"],
             nombre_envio=rows[0].get("nombre_envio"),
@@ -273,8 +347,74 @@ ORDER BY b.ts ASC""",
             created_at=rows[0]["created_at"],
             estado=latest_event.estado if latest_event else None,
             estado_ts=latest_event.ts if latest_event else None,
+            decision_manual=latest_event.decision_manual if latest_event else None,
             eventos=eventos,
+            puede_decidir=puede_decidir,
         )
+
+    def registrar_decision(
+        self,
+        *,
+        request_id: str,
+        accion: str,
+        motivo: str,
+        estado_esperado: str,
+        ts_esperado: str,
+        usuario_email: str,
+    ) -> int:
+        if accion not in {"APROBAR", "RECHAZAR"}:
+            raise ValueError("La acción de decisión no es válida.")
+        try:
+            expected_timestamp = datetime.fromisoformat(
+                ts_esperado.replace("Z", "+00:00")
+            )
+        except ValueError as exc:
+            raise ValueError("El timestamp esperado no es válido.") from exc
+
+        approved = accion == "APROBAR"
+        new_state = "QA_ALERTA" if approved else "RECHAZADO"
+        action_text = "Aprobado" if approved else "Rechazado"
+        username = usuario_email.partition("@")[0]
+        detail = f"{action_text} manualmente por {username}: {motivo.strip()}"
+        sql = f"""INSERT INTO `{self.bitacora_table}`
+  (request_id, nombre_envio, area, pais, mid, estado, detalle, ts)
+SELECT
+  u.request_id,
+  u.nombre_envio,
+  u.area,
+  u.pais,
+  u.mid,
+  @estado_nuevo,
+  @detalle,
+  CURRENT_TIMESTAMP()
+FROM (
+  SELECT request_id, nombre_envio, area, pais, mid, estado, detalle, ts
+  FROM `{self.bitacora_table}`
+  WHERE request_id = @request_id
+  QUALIFY ROW_NUMBER() OVER (ORDER BY ts DESC) = 1
+) AS u
+WHERE u.estado = @estado_esperado
+  AND u.ts = @ts_esperado
+  AND u.estado IN ('QA_ERROR', 'QA_ALERTA')
+  AND NOT (
+    u.estado = 'QA_ALERTA'
+    AND STARTS_WITH(COALESCE(u.detalle, ''), 'Aprobado manualmente por ')
+  )"""
+        affected_rows = self.bq.execute_dml(
+            sql,
+            params=[
+                ScalarQueryParameter("estado_nuevo", "STRING", new_state),
+                ScalarQueryParameter("detalle", "STRING", detail),
+                ScalarQueryParameter("request_id", "STRING", request_id),
+                ScalarQueryParameter("estado_esperado", "STRING", estado_esperado),
+                ScalarQueryParameter("ts_esperado", "TIMESTAMP", expected_timestamp),
+            ],
+        )
+        if affected_rows not in {0, 1}:
+            raise RuntimeError(
+                "La decisión afectó un número inesperado de eventos en BigQuery."
+            )
+        return affected_rows
 
     def _find_idempotent_request(
         self,

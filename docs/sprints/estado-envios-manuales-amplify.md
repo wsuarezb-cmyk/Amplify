@@ -1,7 +1,7 @@
 # Envíos manuales — estado de Amplify y revisión del contrato
 
-**Fecha de actualización:** 2026-12-22
-**Estado:** las instrucciones actualizadas reportan las Fases 0–2 verificadas en producción; la Fase 3 está implementada y probada localmente, pendiente de publicación y aceptación integrada. La Fase 4 sigue bloqueada por el contrato de aprobación del proceso externo.
+**Fecha de actualización:** 2026-12-31
+**Estado:** las instrucciones actualizadas reportan las Fases 0–2 verificadas en producción; la Fase 3 sigue pendiente de publicación y aceptación integrada. T5 (aprobación/rechazo manual) quedó implementada y validada localmente, pendiente de publicación. T6 (descarga del DE) espera confirmación del repositorio de procesamiento y la decisión de acceso.
 
 Este documento registra la parte implementada en Amplify y contrasta el contrato conocido con
 `INSTRUCCIONES-BUILD-ENVIOS-MANUALES.md`, recibido para el repositorio `build-envios-manuales`.
@@ -24,7 +24,8 @@ Las instrucciones del repositorio de procesamiento tienen buenas salvaguardas y 
 adecuado. Sin embargo, su contrato está desactualizado en datos que el job necesita para leer la
 solicitud. Se recomienda actualizar ese contrato en ambos repositorios antes de comenzar la
 implementación del procesamiento. La Fase 0 del otro repositorio debe realizarse y aprobarse antes
-de elegir tecnología o disparador.
+de elegir tecnología o disparador. El acceso al DE desde Amplify (T6) sigue pendiente de confirmar
+con ese repositorio.
 
 ## Trabajo realizado en Amplify
 
@@ -54,7 +55,10 @@ Archivos principales: [router](../../backend/routers/envios_manuales.py),
 - Formulario con validaciones cliente, archivo único, progreso, prevención de doble envío y
   confirmación con `request_id`.
 - Incluye `nombre_template`; el país se deriva del MID.
-- Solo registra la solicitud: todavía no ofrece lista/historial, resultado de QA ni aprobación.
+- Seguimiento de solicitudes con estado y bitácora.
+- Cola administrativa para solicitudes por decidir y acciones de aprobación/rechazo manual; el
+  servidor exige `ADMIN` y registra decisiones como eventos append-only.
+- La descarga del DE aún no está implementada; depende de resolver T6.
 
 Archivos principales: [página](../../frontend/src/pages/EnviosManuales.jsx),
 [cliente API](../../frontend/src/services/api.js),
@@ -138,9 +142,12 @@ cargas o procedimientos.
    requiere la prueba de equivalencia descrita en las instrucciones y aprobación antes de cambiarlo.
 3. **Disparador y concurrencia:** decidir invocación con `request_id` o Scheduler; definir cómo se
    evita procesar dos veces la misma solicitud. El backend actual no invoca un job.
-4. **Aprobación:** acordar el evento append-only, sus campos y la relación con `QA_ALERTA`. El
-   endpoint/flujo de aprobación de Amplify aún no está implementado; por tanto, el envío real debe
-   permanecer bloqueado hasta que ese contrato y su implementación existan.
+4. **Aprobación y descarga del DE:** T5 implementa localmente la aprobación (`QA_ALERTA`) y el
+   rechazo (`RECHAZADO`) como eventos append-only. Solo `ADMIN` puede decidir; se permite
+   autoaprobación; Build confirmó que no emite `RECHAZADO`; el motivo exige 10–500 caracteres sin
+   saltos de línea. T5 aún no está desplegada. Para T6 falta que Build confirme que `envio.py`
+   almacena el DE en el bucket y decidir quién puede descargarlo. El envío real permanece bloqueado
+   hasta validar el flujo integrado.
 5. **Identidad y permisos:** definir las identidades de los jobs y permisos mínimos para GCS y
    BigQuery. No se ha probado el acceso del runtime de Cloud Run al bucket ni se han otorgado
    permisos al consumidor.
@@ -160,15 +167,16 @@ repositorio.
 | Amplify Fase 1 — backend de captura | Implementada; las instrucciones actualizadas reportan verificación de producción el 2026-12-22. No se repitió en esta ejecución. |
 | Amplify Fase 2 — frontend | Implementada; las instrucciones actualizadas reportan verificación de producción el 2026-12-22. No se repitió en esta ejecución. |
 | Amplify Fase 3 — seguimiento | Implementada localmente y cubierta por pruebas; pendiente de despliegue, aceptación integrada y validar permisos de lectura de la bitácora desde el runtime. |
-| Amplify Fase 4 — QA y aprobación | Pendiente; no iniciar hasta que el repositorio de procesamiento defina el evento de aprobación y sus campos. |
+| Amplify T5 — aprobación/rechazo manual | Implementada localmente; pruebas y dry-run aprobados. Pendiente de publicación y aceptación integrada. |
+| Amplify T6 — descarga del DE | Pendiente de confirmar almacenamiento del DE desde Build y decidir quién puede descargarlo. |
 | Build Fase 0 — reconocimiento | Pendiente de ejecutarse en el repositorio `build-envios-manuales` y aprobarse. |
 | Build Fases 1–5 | Pendientes; respetar el orden y las aprobaciones de sus instrucciones. |
 
 Validaciones locales de esta actualización:
 
-- Backend: suite completa, `230 passed` usando `C:\Data\Comunicaciones\Flujo calendario\.venv\Scripts\python.exe`.
-- Frontend: `70` pruebas pasaron y `npm run build` finalizó correctamente; advertencia existente por tamaño de chunk.
-- Se intentó `dry_run` de las consultas de listado y detalle, pero no se pudo completar: en este equipo no hay credenciales ADC (`DefaultCredentialsError`). No se intentó iniciar sesión ni se accedió a `backend/.env`.
+- Backend: suite completa, `243 passed` usando `C:\Data\Comunicaciones\Flujo calendario\.venv\Scripts\python.exe`.
+- Frontend: `73` pruebas pasaron y `npm run build` finalizó correctamente; el build advierte que el chunk principal supera 500 kB.
+- BigQuery: `dry_run` aceptado para las cuatro consultas SQL modificadas (mis solicitudes, cola de decisión, detalle y registro de decisión). No se ejecutaron escrituras; ADC mostró la advertencia de credenciales de usuario sin quota project.
 - `git diff --check` pasó. Se instaló `python-multipart==0.0.34` solo en el entorno virtual indicado para habilitar las pruebas del router; no se modificó el manifiesto.
 - Las verificaciones de producción de captura mencionadas arriba provienen de las instrucciones actualizadas y no fueron repetidas en esta ejecución.
 
@@ -177,5 +185,4 @@ Validaciones locales de esta actualización:
 - No se ejecutó el DDL de [`automatizacion_envios_solicitudes.sql`](../sql/automatizacion_envios_solicitudes.sql).
 - No se cambiaron IAM, Cloud Run, Scheduler, Cloud Run Jobs, credenciales ni configuración SFTP.
 - No se ejecutaron el constructor, `sp_qa_envio`, cargas de staging ni envíos SFTP.
-- Los cambios de código de Amplify están preparados en el worktree, pero no se hicieron commit ni
-  push.
+- T5 se guardó en un commit local; no se hizo push.

@@ -12,6 +12,7 @@ const ESTADO_LABELS = {
   ERROR: 'Error de procesamiento',
   SUBIDO: 'Enviado',
   ERROR_ENVIO: 'Error de envío',
+  RECHAZADO: 'Rechazado',
 };
 
 const ESTADO_MESSAGES = {
@@ -20,18 +21,27 @@ const ESTADO_MESSAGES = {
   QA_ERROR: 'El proceso de QA encontró errores. Contacta al equipo de soporte.',
   ERROR: 'No se pudo procesar la solicitud. Contacta al equipo de soporte.',
   ERROR_ENVIO: 'No se pudo completar el envío. Contacta al equipo de soporte.',
+  RECHAZADO: 'La solicitud fue rechazada y no se enviará.',
 };
 
-export function etiquetaEstadoEnvio(estado) {
+export function etiquetaEstadoEnvio(estado, decisionManual = null) {
+  if (decisionManual === 'APROBAR') return 'Aprobado manualmente';
+  if (decisionManual === 'RECHAZAR') return 'Rechazado';
   return ESTADO_LABELS[estado] ?? estado ?? 'Estado no disponible';
 }
 
-export function mensajeEstadoEnvio(estado) {
+export function mensajeEstadoEnvio(estado, decisionManual = null) {
+  if (decisionManual === 'APROBAR') {
+    return 'La solicitud quedó habilitada para envío. Los sellers no válidos se excluyen.';
+  }
+  if (decisionManual === 'RECHAZAR') return 'La solicitud fue rechazada y no se enviará.';
   return ESTADO_MESSAGES[estado] ?? '';
 }
 
-export function tonoMensajeEstadoEnvio(estado) {
-  if (['QA_ERROR', 'ERROR', 'ERROR_ENVIO'].includes(estado)) return 'error';
+export function tonoMensajeEstadoEnvio(estado, decisionManual = null) {
+  if (decisionManual === 'APROBAR') return 'success';
+  if (decisionManual === 'RECHAZAR') return 'error';
+  if (['QA_ERROR', 'ERROR', 'ERROR_ENVIO', 'RECHAZADO'].includes(estado)) return 'error';
   if (estado === 'QA_ALERTA') return 'warning';
   if (estado === 'RECIBIDO') return 'neutral';
   return 'success';
@@ -39,6 +49,16 @@ export function tonoMensajeEstadoEnvio(estado) {
 
 export function partesDetalleEvento(detalle) {
   return detalle ? detalle.split(' | ') : [];
+}
+
+export function validarMotivoDecision(motivo) {
+  const value = String(motivo ?? '').trim();
+  if (/[\r\n]/.test(value)) return 'El motivo no puede contener saltos de línea.';
+  if (value.length > 500) return 'El motivo no puede superar 500 caracteres.';
+  if (value.replace(/\s/g, '').length < 10) {
+    return 'El motivo debe tener al menos 10 caracteres sin contar espacios.';
+  }
+  return '';
 }
 
 export function obtenerMidsPorPais(mids, pais) {

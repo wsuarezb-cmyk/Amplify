@@ -207,6 +207,33 @@ def test_listar_solicitudes_filtra_por_solicitante_y_pagina():
     assert param_values(params, "offset") == 0
 
 
+def test_listar_solicitudes_por_decidir_filtra_ultimos_estados():
+    created_at = datetime(2026, 12, 21, tzinfo=timezone.utc)
+    fake_bq = FakeBQ([[
+        {
+            "request_id": "REQ_20261221_A1B2C3D4",
+            "nombre_envio": "ENVIO_QA",
+            "area": "CRM",
+            "pais": "CL",
+            "mid": "520000687",
+            "created_at": created_at,
+            "estado": "QA_ERROR",
+            "estado_ts": created_at,
+            "estado_detalle": "Filas: 10",
+        },
+    ]])
+
+    result = _service(fake_bq).listar_solicitudes_por_decidir(limit=25, offset=0)
+
+    assert result.items[0].estado == "QA_ERROR"
+    query, params = fake_bq.queries[0]
+    assert "ROW_NUMBER() OVER (PARTITION BY request_id ORDER BY ts DESC)" in query
+    assert "e.estado IN ('QA_ERROR', 'QA_ALERTA')" in query
+    assert "Aprobado manualmente por" in query
+    assert param_values(params, "limit") == 26
+    assert param_values(params, "offset") == 0
+
+
 def test_obtener_solicitud_filtra_por_solicitante_y_retorna_timeline():
     created_at = datetime(2026, 12, 20, tzinfo=timezone.utc)
     status_time = datetime(2026, 12, 21, tzinfo=timezone.utc)
@@ -264,6 +291,77 @@ def test_obtener_solicitud_filtra_por_solicitante_y_retorna_timeline():
     assert "persona@example.test" not in query
     assert param_values(params, "request_id") == "REQ_20261220_A1B2C3D4"
     assert param_values(params, "solicitante") == "persona@example.test"
+    assert param_values(params, "ver_todas") is False
+
+
+def test_obtener_solicitud_admin_detecta_aprobacion_manual():
+    created_at = datetime(2026, 12, 22, tzinfo=timezone.utc)
+    fake_bq = FakeBQ([[
+        {
+            "request_id": "REQ_20261222_A1B2C3D4",
+            "nombre_envio": "ENVIO_QA",
+            "created_at": created_at,
+            "estado": "QA_ALERTA",
+            "estado_ts": created_at,
+            "evento_detalle": "Aprobado manualmente por admin: revisión completa",
+        },
+    ]])
+
+    result = _service(fake_bq).obtener_solicitud(
+        request_id="REQ_20261222_A1B2C3D4",
+        solicitante="admin@example.test",
+        ver_todas=True,
+        es_admin=True,
+    )
+
+    assert result.puede_decidir is False
+    assert result.decision_manual == "APROBAR"
+    assert result.eventos[0].decision_manual == "APROBAR"
+
+
+def test_registrar_decision_inserta_evento_append_only_con_identidad_iap():
+    fake_bq = FakeBQ()
+    expected_ts = "2026-12-22T10:11:12.123456Z"
+
+    affected = _service(fake_bq).registrar_decision(
+        request_id="REQ_20261222_A1B2C3D4",
+        accion="APROBAR",
+        motivo="Revisado por el equipo de calidad",
+        estado_esperado="QA_ERROR",
+        ts_esperado=expected_ts,
+        usuario_email="admin.usuario@example.test",
+    )
+
+    assert affected == 1
+    query, params = fake_bq.dml_queries[0]
+    assert query.lstrip().startswith("INSERT INTO")
+    assert "u.ts = @ts_esperado" in query
+    assert "u.estado IN ('QA_ERROR', 'QA_ALERTA')" in query
+    assert "UPDATE" not in query and "DELETE" not in query
+    assert param_values(params, "estado_nuevo") == "QA_ALERTA"
+    assert param_values(params, "detalle") == (
+        "Aprobado manualmente por admin.usuario: Revisado por el equipo de calidad"
+    )
+    assert param_values(params, "request_id") == "REQ_20261222_A1B2C3D4"
+    assert param_values(params, "estado_esperado") == "QA_ERROR"
+    assert param_values(params, "ts_esperado").isoformat() == "2026-12-22T10:11:12.123456+00:00"
+
+
+def test_registrar_decision_devuelve_cero_si_cambio_el_estado():
+    fake_bq = FakeBQ()
+    fake_bq.dml_result = 0
+
+    affected = _service(fake_bq).registrar_decision(
+        request_id="REQ_20261222_A1B2C3D4",
+        accion="RECHAZAR",
+        motivo="No cumple las condiciones definidas",
+        estado_esperado="QA_ALERTA",
+        ts_esperado="2026-12-22T10:11:12Z",
+        usuario_email="admin@example.test",
+    )
+
+    assert affected == 0
+    assert param_values(fake_bq.dml_queries[0][1], "estado_nuevo") == "RECHAZADO"
 
 
 def test_obtener_solicitud_enmascara_correos_y_limita_detalle():

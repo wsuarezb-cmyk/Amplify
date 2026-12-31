@@ -7,16 +7,20 @@ import {
 } from '@fluentui/react-icons';
 import {
   createEnviosSolicitud,
+  decidirEnviosSolicitud,
   getEnviosCatalogos,
   getEnviosSolicitud,
   getEnviosSolicitudes,
+  getEnviosSolicitudesPorAprobar,
 } from '../services/api.js';
+import { useAuth } from '../contexts/AuthContext.jsx';
 import {
   etiquetaEstadoEnvio,
   mensajeEstadoEnvio,
   obtenerMidsPorPais,
   partesDetalleEvento,
   tonoMensajeEstadoEnvio,
+  validarMotivoDecision,
   validarSolicitudEnvio,
 } from '../utils/enviosManuales.js';
 import './EnviosManuales.css';
@@ -88,6 +92,8 @@ function CopyRequestId({ requestId }) {
 }
 
 export default function EnviosManuales() {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'ADMIN';
   const [activeView, setActiveView] = useState('form');
   const [form, setForm] = useState(EMPTY_FORM);
   const [file, setFile] = useState(null);
@@ -109,9 +115,14 @@ export default function EnviosManuales() {
   const [selectedRequest, setSelectedRequest] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
+  const [decisionAction, setDecisionAction] = useState('');
+  const [decisionReason, setDecisionReason] = useState('');
+  const [decisionError, setDecisionError] = useState('');
+  const [decisionSubmitting, setDecisionSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const detailRequestRef = useRef(0);
   const fileInputRef = useRef(null);
+  const decisionDialogRef = useRef(null);
 
   useEffect(() => {
     if (activeView !== 'form' || submission) return undefined;
@@ -147,15 +158,28 @@ export default function EnviosManuales() {
     return () => { active = false; };
   }, [catalogosAttempt]);
 
+  useEffect(() => {
+    const dialog = decisionDialogRef.current;
+    if (!dialog) return;
+    if (decisionAction && !dialog.open) dialog.showModal();
+    if (!decisionAction && dialog.open) dialog.close();
+  }, [decisionAction]);
+
   const countryMids = obtenerMidsPorPais(catalogos?.mids, form.pais);
   const formDisabled = submitting || catalogosLoading || Boolean(catalogosError);
+  const selectedLatestEvent = selectedRequest?.eventos?.[
+    (selectedRequest.eventos?.length ?? 0) - 1
+  ] ?? null;
 
-  async function loadRequests({ append = false } = {}) {
+  async function loadRequests({ append = false, source = activeView } = {}) {
     setRequestsLoading(true);
     setRequestsError('');
     const offset = append ? requests.length : 0;
     try {
-      const result = await getEnviosSolicitudes({ limit: 25, offset });
+      const requestOptions = { limit: 25, offset };
+      const result = source === 'approvals'
+        ? await getEnviosSolicitudesPorAprobar(requestOptions)
+        : await getEnviosSolicitudes(requestOptions);
       setRequests(current => append ? [...current, ...result.items] : result.items);
       setRequestsHasMore(result.has_more);
       return true;
@@ -186,7 +210,7 @@ export default function EnviosManuales() {
   }
 
   async function refreshTracking() {
-    const refreshed = await loadRequests();
+    const refreshed = await loadRequests({ source: activeView });
     if (refreshed && selectedRequestId) await loadRequestDetail(selectedRequestId);
   }
 
@@ -194,7 +218,63 @@ export default function EnviosManuales() {
     setActiveView('tracking');
     setSelectedRequestId(null);
     setSelectedRequest(null);
-    void loadRequests();
+    void loadRequests({ source: 'tracking' });
+  }
+
+  function openApprovals() {
+    setActiveView('approvals');
+    setSelectedRequestId(null);
+    setSelectedRequest(null);
+    setDecisionError('');
+    void loadRequests({ source: 'approvals' });
+  }
+
+  function openDecision(action) {
+    setDecisionAction(action);
+    setDecisionReason('');
+    setDecisionError('');
+  }
+
+  function closeDecision() {
+    if (decisionSubmitting) return;
+    setDecisionAction('');
+    setDecisionReason('');
+    setDecisionError('');
+  }
+
+  async function submitDecision(event) {
+    event.preventDefault();
+    if (!selectedRequest || !decisionAction || decisionSubmitting) return;
+    const reasonError = validarMotivoDecision(decisionReason);
+    if (reasonError) {
+      setDecisionError(reasonError);
+      return;
+    }
+
+    setDecisionSubmitting(true);
+    setDecisionError('');
+    try {
+      await decidirEnviosSolicitud(selectedRequest.request_id, {
+        accion: decisionAction,
+        motivo: decisionReason,
+        estado_esperado: selectedRequest.estado,
+        ts_esperado: selectedRequest.estado_ts,
+      });
+      setDecisionAction('');
+      setDecisionReason('');
+      await refreshTracking();
+    } catch (error) {
+      if (error.status === 409) {
+        setDecisionAction('');
+        setDecisionReason('');
+        setDecisionError('El estado cambió; se actualizó el detalle. Revisa antes de decidir nuevamente.');
+        await refreshTracking();
+      } else {
+        setDecisionError(error.message || 'No se pudo registrar la decisión.');
+      }
+    } finally {
+      setDecisionSubmitting(false);
+    }
   }
 
   function updateForm(event) {
@@ -317,6 +397,17 @@ export default function EnviosManuales() {
         >
           Mis solicitudes
         </button>
+        {isAdmin && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'approvals'}
+            className={activeView === 'approvals' ? 'active' : ''}
+            onClick={openApprovals}
+          >
+            Por aprobar
+          </button>
+        )}
       </div>
 
       {activeView === 'form' && catalogosError && (
@@ -328,12 +419,16 @@ export default function EnviosManuales() {
         </div>
       )}
 
-      {activeView === 'tracking' ? (
+      {activeView === 'tracking' || activeView === 'approvals' ? (
         <section className="envios-tracking">
           <div className="envios-tracking-heading">
             <div>
-              <h2>Mis solicitudes</h2>
-              <p>Los estados se actualizan cuando el proceso externo registra un nuevo evento.</p>
+              <h2>{activeView === 'approvals' ? 'Por aprobar' : 'Mis solicitudes'}</h2>
+              <p>
+                {activeView === 'approvals'
+                  ? 'Solicitudes en QA_ERROR o QA_ALERTA que esperan una decisión.'
+                  : 'Los estados se actualizan cuando el proceso externo registra un nuevo evento.'}
+              </p>
             </div>
             <button
               type="button"
@@ -342,21 +437,35 @@ export default function EnviosManuales() {
               disabled={requestsLoading}
             >
               <ArrowClockwiseRegular />
-              {requestsLoading ? 'Actualizando…' : 'Actualizar estados'}
+              {requestsLoading
+                ? 'Actualizando…'
+                : activeView === 'approvals' ? 'Actualizar cola' : 'Actualizar estados'}
             </button>
           </div>
 
           {requestsError && <p className="envios-message error" role="alert">{requestsError}</p>}
+          {decisionError && !decisionAction && (
+            <p className="envios-message error" role="alert">{decisionError}</p>
+          )}
           {requestsLoading && requests.length === 0 && (
-            <p className="envios-loading" role="status">Cargando tus solicitudes…</p>
+            <p className="envios-loading" role="status">
+              {activeView === 'approvals' ? 'Cargando solicitudes por aprobar…' : 'Cargando tus solicitudes…'}
+            </p>
           )}
           {!requestsLoading && !requestsError && requests.length === 0 && (
-            <p className="envios-empty">Aún no tienes solicitudes registradas.</p>
+            <p className="envios-empty">
+              {activeView === 'approvals'
+                ? 'No hay solicitudes por aprobar.'
+                : 'Aún no tienes solicitudes registradas.'}
+            </p>
           )}
 
           {requests.length > 0 && (
             <div className="envios-tracking-layout">
-              <div className="envios-request-list" aria-label="Solicitudes registradas">
+              <div
+                className="envios-request-list"
+                aria-label={activeView === 'approvals' ? 'Solicitudes por aprobar' : 'Solicitudes registradas'}
+              >
                 {requests.map(request => (
                   <button
                     type="button"
@@ -366,7 +475,9 @@ export default function EnviosManuales() {
                   >
                     <span className="envios-request-item-top">
                       <strong>{request.nombre_envio || 'Solicitud manual'}</strong>
-                      <span className="envios-state">{etiquetaEstadoEnvio(request.estado)}</span>
+                      <span className="envios-state">
+                        {etiquetaEstadoEnvio(request.estado, request.decision_manual)}
+                      </span>
                     </span>
                     <code>{request.request_id}</code>
                     <span>{[request.area, request.pais, request.mid].filter(Boolean).join(' · ')}</span>
@@ -402,15 +513,47 @@ export default function EnviosManuales() {
                         <h3>{selectedRequest.nombre_envio || 'Solicitud manual'}</h3>
                         <p>{[selectedRequest.area, selectedRequest.pais, selectedRequest.mid].filter(Boolean).join(' · ')}</p>
                       </div>
-                      <span className="envios-state">{etiquetaEstadoEnvio(selectedRequest.estado)}</span>
+                      <span className="envios-state">
+                        {etiquetaEstadoEnvio(
+                          selectedRequest.estado,
+                          selectedLatestEvent?.decision_manual,
+                        )}
+                      </span>
                     </div>
-                    {mensajeEstadoEnvio(selectedRequest.estado) && (
+                    {mensajeEstadoEnvio(
+                      selectedRequest.estado,
+                      selectedLatestEvent?.decision_manual,
+                    ) && (
                       <p
-                        className={`envios-state-message envios-state-message--${tonoMensajeEstadoEnvio(selectedRequest.estado)}`}
+                        className={`envios-state-message envios-state-message--${tonoMensajeEstadoEnvio(
+                          selectedRequest.estado,
+                          selectedLatestEvent?.decision_manual,
+                        )}`}
                         role="status"
                       >
-                        {mensajeEstadoEnvio(selectedRequest.estado)}
+                        {mensajeEstadoEnvio(
+                          selectedRequest.estado,
+                          selectedLatestEvent?.decision_manual,
+                        )}
                       </p>
+                    )}
+                    {selectedRequest.puede_decidir && (
+                      <div className="envios-decision-actions">
+                        <button
+                          type="button"
+                          className="envios-primary"
+                          onClick={() => openDecision('APROBAR')}
+                        >
+                          Aprobar
+                        </button>
+                        <button
+                          type="button"
+                          className="envios-secondary envios-reject-button"
+                          onClick={() => openDecision('RECHAZAR')}
+                        >
+                          Rechazar
+                        </button>
+                      </div>
                     )}
                     <h4>Línea de tiempo</h4>
                     {selectedRequest.eventos.length ? (
@@ -419,11 +562,11 @@ export default function EnviosManuales() {
                           <li key={`${event.estado}-${event.ts || index}`}>
                             <span className="envios-timeline-dot" />
                             <div>
-                              <strong>{etiquetaEstadoEnvio(event.estado)}</strong>
+                              <strong>{etiquetaEstadoEnvio(event.estado, event.decision_manual)}</strong>
                               <time>{formatDateTime(event.ts)}</time>
-                              {mensajeEstadoEnvio(event.estado) && (
-                                <p className={`envios-event-message envios-event-message--${tonoMensajeEstadoEnvio(event.estado)}`}>
-                                  {mensajeEstadoEnvio(event.estado)}
+                              {mensajeEstadoEnvio(event.estado, event.decision_manual) && (
+                                <p className={`envios-event-message envios-event-message--${tonoMensajeEstadoEnvio(event.estado, event.decision_manual)}`}>
+                                  {mensajeEstadoEnvio(event.estado, event.decision_manual)}
                                 </p>
                               )}
                               {event.estado !== 'RECIBIDO' && event.detalle && (
@@ -445,6 +588,69 @@ export default function EnviosManuales() {
               </section>
             </div>
           )}
+          <dialog
+            ref={decisionDialogRef}
+            className="envios-decision-dialog"
+            onCancel={event => {
+              event.preventDefault();
+              closeDecision();
+            }}
+          >
+            <form onSubmit={submitDecision}>
+              <h2>{decisionAction === 'APROBAR' ? 'Aprobar solicitud' : 'Rechazar solicitud'}</h2>
+              {selectedRequest && (
+                <>
+                  <p>Solicitud <code>{selectedRequest.request_id}</code></p>
+                  <p className="envios-decision-summary">
+                    Resumen QA: {selectedLatestEvent?.detalle || 'No hay detalle adicional.'}
+                  </p>
+                </>
+              )}
+              {decisionAction === 'APROBAR' ? (
+                <p>La solicitud quedará habilitada para envío. Los sellers no válidos se excluyen.</p>
+              ) : (
+                <p>La solicitud quedará rechazada y no se enviará.</p>
+              )}
+              <label htmlFor="envios-decision-reason">Motivo obligatorio</label>
+              <textarea
+                id="envios-decision-reason"
+                rows="4"
+                maxLength={500}
+                value={decisionReason}
+                onChange={event => {
+                  setDecisionReason(event.target.value);
+                  setDecisionError('');
+                }}
+                aria-describedby="envios-decision-reason-hint"
+                disabled={decisionSubmitting}
+              />
+              <small id="envios-decision-reason-hint">
+                Al menos 10 caracteres sin contar espacios; máximo 500, sin saltos de línea.
+              </small>
+              {decisionError && decisionAction && (
+                <p className="envios-message error" role="alert">{decisionError}</p>
+              )}
+              <div className="envios-decision-dialog-actions">
+                <button
+                  type="button"
+                  className="envios-secondary"
+                  onClick={closeDecision}
+                  disabled={decisionSubmitting}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className={decisionAction === 'APROBAR' ? 'envios-primary' : 'envios-danger'}
+                  disabled={decisionSubmitting || Boolean(validarMotivoDecision(decisionReason))}
+                >
+                  {decisionSubmitting
+                    ? 'Registrando…'
+                    : decisionAction === 'APROBAR' ? 'Confirmar aprobación' : 'Confirmar rechazo'}
+                </button>
+              </div>
+            </form>
+          </dialog>
         </section>
       ) : submission ? (
         <section className="envios-confirmation" role="status" aria-live="polite">

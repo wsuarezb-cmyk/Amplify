@@ -65,7 +65,9 @@ async function request(method, path, params = null, body = null) {
     } catch {
       // respuesta no-JSON — mantener mensaje HTTP
     }
-    throw new Error(errorDetail);
+    const error = new Error(errorDetail);
+    error.status = response.status;
+    throw error;
   }
 
   return response.json();
@@ -292,8 +294,19 @@ export function getEnviosSolicitudes({ limit = 25, offset = 0 } = {}) {
   return api.get('/api/envios/solicitudes', { limit, offset });
 }
 
+export function getEnviosSolicitudesPorAprobar({ limit = 25, offset = 0 } = {}) {
+  return api.get('/api/envios/solicitudes/por-aprobar', { limit, offset });
+}
+
 export function getEnviosSolicitud(requestId) {
   return api.get(`/api/envios/solicitudes/${encodeURIComponent(requestId)}`);
+}
+
+export function decidirEnviosSolicitud(requestId, decision) {
+  return api.post(
+    `/api/envios/solicitudes/${encodeURIComponent(requestId)}/decision`,
+    decision,
+  );
 }
 
 export function createEnviosSolicitud(formData, onProgress) {

@@ -8,6 +8,7 @@ import {
   partesDetalleEvento,
   tonoMensajeEstadoEnvio,
   validarSolicitudEnvio,
+  validarMotivoDecision,
 } from './enviosManuales.js';
 
 const mids = [
@@ -55,6 +56,19 @@ test('separa el detalle de bitácora y asigna tonos legibles por estado', () => 
   assert.equal(tonoMensajeEstadoEnvio('QA_ERROR'), 'error');
   assert.equal(tonoMensajeEstadoEnvio('ERROR'), 'error');
   assert.equal(tonoMensajeEstadoEnvio('ERROR_ENVIO'), 'error');
+});
+
+test('muestra la decisión manual como aprobación o rechazo y valida el motivo', () => {
+  assert.equal(etiquetaEstadoEnvio('QA_ALERTA', 'APROBAR'), 'Aprobado manualmente');
+  assert.equal(mensajeEstadoEnvio('QA_ALERTA', 'APROBAR'), 'La solicitud quedó habilitada para envío. Los sellers no válidos se excluyen.');
+  assert.equal(tonoMensajeEstadoEnvio('QA_ALERTA', 'APROBAR'), 'success');
+  assert.equal(etiquetaEstadoEnvio('RECHAZADO'), 'Rechazado');
+  assert.equal(tonoMensajeEstadoEnvio('RECHAZADO'), 'error');
+
+  assert.match(validarMotivoDecision('corto'), /10 caracteres/);
+  assert.match(validarMotivoDecision('motivo con\nsalto'), /saltos de línea/);
+  assert.match(validarMotivoDecision('a'.repeat(501)), /500 caracteres/);
+  assert.equal(validarMotivoDecision('Revisión manual válida'), '');
 });
 
 test('acepta los datos de solicitud y archivo válidos', () => {

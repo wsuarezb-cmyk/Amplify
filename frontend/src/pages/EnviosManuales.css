@@ -240,6 +240,102 @@
   opacity: .65;
 }
 
+.envios-danger {
+  display: inline-flex;
+  min-height: 40px;
+  justify-content: center;
+  align-items: center;
+  padding: 9px 17px;
+  border: 1px solid var(--color-red-500);
+  border-radius: 5px;
+  background: var(--color-red-500);
+  color: var(--color-white);
+  font: 600 13px var(--font-body);
+  cursor: pointer;
+}
+
+.envios-danger:hover:not(:disabled) {
+  background: var(--color-red-900);
+}
+
+.envios-danger:disabled {
+  cursor: wait;
+  opacity: .65;
+}
+
+.envios-decision-actions,
+.envios-decision-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.envios-reject-button {
+  border-color: var(--color-red-300);
+  color: var(--color-red-900);
+}
+
+.envios-decision-dialog {
+  width: min(520px, calc(100vw - 32px));
+  max-width: 520px;
+  padding: 22px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  color: var(--color-fg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-md);
+}
+
+.envios-decision-dialog::backdrop {
+  background: rgb(19 32 56 / 45%);
+}
+
+.envios-decision-dialog h2 {
+  margin-bottom: 12px;
+  font-family: var(--font-display);
+  font-size: 18px;
+}
+
+.envios-decision-dialog p,
+.envios-decision-dialog small,
+.envios-decision-dialog label {
+  display: block;
+  margin: 8px 0;
+  color: var(--color-fg-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.envios-decision-dialog code {
+  color: var(--color-fg);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.envios-decision-dialog textarea {
+  display: block;
+  width: 100%;
+  min-height: 92px;
+  padding: 9px 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 5px;
+  color: var(--color-fg);
+  background: var(--color-surface);
+  font: 400 13px/1.45 var(--font-body);
+  resize: vertical;
+}
+
+.envios-decision-dialog textarea:focus {
+  outline: 2px solid var(--color-green-100);
+  border-color: var(--color-green-500);
+}
+
+.envios-decision-dialog-actions {
+  justify-content: flex-end;
+  margin-top: 18px;
+}
+
 .envios-info-card {
   padding: 19px;
   border-top: 3px solid var(--color-green-500);

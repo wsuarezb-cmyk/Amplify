@@ -110,11 +110,18 @@ def test_get_solicitud_retorna_linea_de_tiempo(monkeypatch):
 
     assert response.status_code == 200
     assert response.json()["eventos"] == [
-        {"estado": "RECIBIDO", "ts": "2026-12-21T00:00:00Z", "detalle": None}
+        {
+            "estado": "RECIBIDO",
+            "ts": "2026-12-21T00:00:00Z",
+            "detalle": None,
+            "decision_manual": None,
+        }
     ]
     assert captured == {
         "request_id": "REQ_20261221_A1B2C3D4",
         "solicitante": "iap.user@example.test",
+        "ver_todas": False,
+        "es_admin": False,
     }
 
 
@@ -224,3 +231,252 @@ def test_post_rechaza_mas_de_un_archivo(monkeypatch):
 
     assert response.status_code == 422
     assert response.json()["detail"] == "Adjunta exactamente un archivo .xlsx."
+
+
+def test_get_por_aprobar_solo_admin(monkeypatch):
+    admin = UserContext(
+        user_id="admin",
+        email="admin@example.test",
+        full_name="Admin de prueba",
+        role="ADMIN",
+    )
+    captured = {}
+
+    class FakeService:
+        def listar_solicitudes_por_decidir(self, **kwargs):
+            captured.update(kwargs)
+            return EnviosSolicitudesResponse(items=[], has_more=False)
+
+    monkeypatch.setattr(envios_manuales, "_get_service", lambda: FakeService())
+    admin_response = TestClient(_app(admin)).get(
+        "/api/envios/solicitudes/por-aprobar?limit=10&offset=0"
+    )
+
+    assert admin_response.status_code == 200
+    assert admin_response.json() == {"items": [], "has_more": False}
+    assert captured == {"limit": 10, "offset": 0}
+
+    viewer = UserContext(
+        user_id="viewer",
+        email="viewer@example.test",
+        full_name="Usuario de prueba",
+        role="VIEWER",
+    )
+    viewer_response = TestClient(_app(viewer)).get(
+        "/api/envios/solicitudes/por-aprobar"
+    )
+    assert viewer_response.status_code == 403
+
+
+def test_post_decision_usa_identidad_iap_e_ignora_usuario_del_body(monkeypatch):
+    admin = UserContext(
+        user_id="admin",
+        email="admin.usuario@example.test",
+        full_name="Admin de prueba",
+        role="ADMIN",
+    )
+    created_at = datetime(2026, 12, 22, tzinfo=timezone.utc)
+    captured = {}
+
+    class FakeService:
+        def obtener_solicitud(self, **kwargs):
+            captured["visibility"] = kwargs
+            return EnvioSolicitudDetalle(
+                request_id="REQ_20261222_A1B2C3D4",
+                created_at=created_at,
+                estado="QA_ERROR",
+                estado_ts=created_at,
+                eventos=[EnvioEstadoEvent(estado="QA_ERROR", ts=created_at)],
+                puede_decidir=True,
+            )
+
+        def registrar_decision(self, **kwargs):
+            captured["decision"] = kwargs
+            return 1
+
+    monkeypatch.setattr(envios_manuales, "_get_service", lambda: FakeService())
+    response = TestClient(_app(admin)).post(
+        "/api/envios/solicitudes/REQ_20261222_A1B2C3D4/decision",
+        json={
+            "accion": "APROBAR",
+            "motivo": "Revisado por el equipo de calidad",
+            "estado_esperado": "QA_ERROR",
+            "ts_esperado": "2026-12-22T10:11:12.123456Z",
+            "usuario": "falso@example.test",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "request_id": "REQ_20261222_A1B2C3D4",
+        "estado": "QA_ALERTA",
+    }
+    assert captured["visibility"]["ver_todas"] is True
+    assert captured["decision"]["usuario_email"] == "admin.usuario@example.test"
+    assert captured["decision"]["ts_esperado"] == "2026-12-22T10:11:12.123456Z"
+
+
+def test_post_decision_rechaza_usuario_sin_rol_admin(monkeypatch):
+    viewer = UserContext(
+        user_id="viewer",
+        email="viewer@example.test",
+        full_name="Usuario de prueba",
+        role="VIEWER",
+    )
+    monkeypatch.setattr(
+        envios_manuales,
+        "_get_service",
+        lambda: (_ for _ in ()).throw(AssertionError("service must not be called")),
+    )
+    response = TestClient(_app(viewer)).post(
+        "/api/envios/solicitudes/REQ_20261222_A1B2C3D4/decision",
+        json={
+            "accion": "APROBAR",
+            "motivo": "Revisado por el equipo de calidad",
+            "estado_esperado": "QA_ERROR",
+            "ts_esperado": "2026-12-22T10:11:12Z",
+        },
+    )
+    assert response.status_code == 403
+
+
+def test_post_decision_devuelve_404_si_solicitud_no_visible(monkeypatch):
+    admin = UserContext(
+        user_id="admin",
+        email="admin@example.test",
+        full_name="Admin de prueba",
+        role="ADMIN",
+    )
+
+    class FakeService:
+        def obtener_solicitud(self, **kwargs):
+            return None
+
+    monkeypatch.setattr(envios_manuales, "_get_service", lambda: FakeService())
+    response = TestClient(_app(admin)).post(
+        "/api/envios/solicitudes/REQ_INEXISTENTE/decision",
+        json={
+            "accion": "RECHAZAR",
+            "motivo": "No cumple las condiciones definidas",
+            "estado_esperado": "QA_ALERTA",
+            "ts_esperado": "2026-12-22T10:11:12Z",
+        },
+    )
+    assert response.status_code == 404
+
+
+def test_post_decision_devuelve_409_si_estado_dejo_de_ser_decidible(monkeypatch):
+    admin = UserContext(
+        user_id="admin",
+        email="admin@example.test",
+        full_name="Admin de prueba",
+        role="ADMIN",
+    )
+    captured = []
+
+    class FakeService:
+        def obtener_solicitud(self, **kwargs):
+            return EnvioSolicitudDetalle(
+                request_id="REQ_20261222_A1B2C3D4",
+                created_at=datetime(2026, 12, 22, tzinfo=timezone.utc),
+                estado="QA_ALERTA",
+                estado_ts=datetime(2026, 12, 22, tzinfo=timezone.utc),
+                eventos=[EnvioEstadoEvent(estado="QA_ALERTA")],
+                puede_decidir=False,
+            )
+
+        def registrar_decision(self, **kwargs):
+            captured.append(kwargs)
+            return 1
+
+    monkeypatch.setattr(envios_manuales, "_get_service", lambda: FakeService())
+    response = TestClient(_app(admin)).post(
+        "/api/envios/solicitudes/REQ_20261222_A1B2C3D4/decision",
+        json={
+            "accion": "APROBAR",
+            "motivo": "Revisado por el equipo de calidad",
+            "estado_esperado": "QA_ALERTA",
+            "ts_esperado": "2026-12-22T10:11:12Z",
+        },
+    )
+    assert response.status_code == 409
+    assert captured == []
+
+
+def test_post_decision_devuelve_409_si_dml_no_inserta(monkeypatch):
+    admin = UserContext(
+        user_id="admin",
+        email="admin@example.test",
+        full_name="Admin de prueba",
+        role="ADMIN",
+    )
+
+    class FakeService:
+        def obtener_solicitud(self, **kwargs):
+            return EnvioSolicitudDetalle(
+                request_id="REQ_20261222_A1B2C3D4",
+                created_at=datetime(2026, 12, 22, tzinfo=timezone.utc),
+                estado="QA_ERROR",
+                estado_ts=datetime(2026, 12, 22, tzinfo=timezone.utc),
+                eventos=[EnvioEstadoEvent(estado="QA_ERROR")],
+                puede_decidir=True,
+            )
+
+        def registrar_decision(self, **kwargs):
+            return 0
+
+    monkeypatch.setattr(envios_manuales, "_get_service", lambda: FakeService())
+    response = TestClient(_app(admin)).post(
+        "/api/envios/solicitudes/REQ_20261222_A1B2C3D4/decision",
+        json={
+            "accion": "APROBAR",
+            "motivo": "Revisado por el equipo de calidad",
+            "estado_esperado": "QA_ERROR",
+            "ts_esperado": "2026-12-22T10:11:12Z",
+        },
+    )
+    assert response.status_code == 409
+    assert "estado cambió" in response.json()["detail"]
+
+
+def test_post_decision_rechaza_motivo_fuera_de_regla(monkeypatch):
+    admin = UserContext(
+        user_id="admin",
+        email="admin@example.test",
+        full_name="Admin de prueba",
+        role="ADMIN",
+    )
+    response = TestClient(_app(admin)).post(
+        "/api/envios/solicitudes/REQ_20261222_A1B2C3D4/decision",
+        json={
+            "accion": "APROBAR",
+            "motivo": "corto",
+            "estado_esperado": "QA_ERROR",
+            "ts_esperado": "2026-12-22T10:11:12Z",
+        },
+    )
+    assert response.status_code == 422
+
+
+def test_post_decision_rechaza_motivo_con_salto_o_mas_de_500(monkeypatch):
+    admin = UserContext(
+        user_id="admin",
+        email="admin@example.test",
+        full_name="Admin de prueba",
+        role="ADMIN",
+    )
+    client = TestClient(_app(admin))
+    for motivo in (
+        "Motivo con\nsalto de línea",
+        "x" * 501,
+    ):
+        response = client.post(
+            "/api/envios/solicitudes/REQ_20261222_A1B2C3D4/decision",
+            json={
+                "accion": "RECHAZAR",
+                "motivo": motivo,
+                "estado_esperado": "QA_ALERTA",
+                "ts_esperado": "2026-12-22T10:11:12Z",
+            },
+        )
+        assert response.status_code == 422

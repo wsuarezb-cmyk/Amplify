@@ -5,9 +5,11 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Respon
 
 from backend.config import get_settings
 from backend.connectors.gcs_connector import GCSConnector
-from backend.dependencies import get_bq, get_current_user
+from backend.dependencies import get_bq, get_current_user, require_role
 from backend.models.auth import UserContext
 from backend.models.envios_manuales import (
+    EnvioDecisionRequest,
+    EnvioDecisionResponse,
     EnvioSolicitudResponse,
     EnvioSolicitudDetalle,
     EnviosCatalogosResponse,
@@ -62,6 +64,31 @@ def list_solicitudes(
 
 
 @router.get(
+    "/solicitudes/por-aprobar",
+    response_model=EnviosSolicitudesResponse,
+)
+def list_solicitudes_por_aprobar(
+    limit: int = Query(default=25, ge=1, le=50),
+    offset: int = Query(default=0, ge=0),
+    user: UserContext = Depends(require_role("ADMIN")),
+):
+    try:
+        return _get_service().listar_solicitudes_por_decidir(
+            limit=limit,
+            offset=offset,
+        )
+    except GoogleAPICallError as exc:
+        logger.error(
+            "Error listando solicitudes por aprobar (tipo=%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="No se pudieron cargar las solicitudes por aprobar.",
+        ) from exc
+
+
+@router.get(
     "/solicitudes/{request_id}",
     response_model=EnvioSolicitudDetalle,
 )
@@ -73,6 +100,8 @@ def get_solicitud(
         solicitud = _get_service().obtener_solicitud(
             request_id=request_id,
             solicitante=user.email,
+            ver_todas=user.role == "ADMIN",
+            es_admin=user.role == "ADMIN",
         )
     except GoogleAPICallError as exc:
         logger.error(
@@ -86,6 +115,59 @@ def get_solicitud(
     if solicitud is None:
         raise HTTPException(status_code=404, detail="Solicitud no encontrada.")
     return solicitud
+
+
+@router.post(
+    "/solicitudes/{request_id}/decision",
+    response_model=EnvioDecisionResponse,
+)
+def post_decision_solicitud(
+    request_id: str,
+    body: EnvioDecisionRequest,
+    user: UserContext = Depends(require_role("ADMIN")),
+):
+    try:
+        service = _get_service()
+        solicitud = service.obtener_solicitud(
+            request_id=request_id,
+            solicitante=user.email,
+            ver_todas=True,
+            es_admin=True,
+        )
+        if solicitud is None:
+            raise HTTPException(status_code=404, detail="Solicitud no encontrada.")
+        if not solicitud.puede_decidir:
+            raise HTTPException(
+                status_code=409,
+                detail="El estado de la solicitud ya no permite esta decisión.",
+            )
+
+        affected_rows = service.registrar_decision(
+            request_id=request_id,
+            accion=body.accion,
+            motivo=body.motivo,
+            estado_esperado=body.estado_esperado,
+            ts_esperado=body.ts_esperado,
+            usuario_email=user.email,
+        )
+        if affected_rows == 0:
+            raise HTTPException(
+                status_code=409,
+                detail="El estado cambió; actualiza el detalle antes de decidir.",
+            )
+        return EnvioDecisionResponse(
+            request_id=request_id,
+            estado="QA_ALERTA" if body.accion == "APROBAR" else "RECHAZADO",
+        )
+    except GoogleAPICallError as exc:
+        logger.error(
+            "Error registrando decisión de Envíos manuales (tipo=%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="No se pudo registrar la decisión.",
+        ) from exc
 
 
 @router.post(
