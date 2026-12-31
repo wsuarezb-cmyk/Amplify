@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import secrets
 from datetime import datetime, timezone
 
@@ -24,6 +25,18 @@ logger = logging.getLogger(__name__)
 _BITACORA_COLUMNS = (
     "request_id, nombre_envio, area, pais, mid, estado, detalle, ts"
 )
+_EMAIL_PATTERN = re.compile(
+    r"[\w.!#$%&'*+/=?^`{|}~-]+@([\w-]+(?:\.[\w-]+)+)",
+    flags=re.ASCII,
+)
+_MAX_BITACORA_DETAIL_CHARS = 1000
+
+
+def _sanitize_bitacora_detail(detail: str | None) -> str | None:
+    if not detail:
+        return None
+    masked = _EMAIL_PATTERN.sub(r"•••@\1", detail)
+    return masked[:_MAX_BITACORA_DETAIL_CHARS]
 
 
 class EnvioCompensacionError(RuntimeError):
@@ -225,7 +238,8 @@ LIMIT @limit OFFSET @offset""",
   s.mid,
   s.created_at,
   b.estado,
-  b.ts AS estado_ts
+  b.ts AS estado_ts,
+  b.detalle AS evento_detalle
 FROM `{self.solicitudes_table}` AS s
 LEFT JOIN `{self.bitacora_table}` AS b
   ON b.request_id = s.request_id
@@ -241,7 +255,11 @@ ORDER BY b.ts ASC""",
             return None
 
         eventos = [
-            EnvioEstadoEvent(estado=row["estado"], ts=row.get("estado_ts"))
+            EnvioEstadoEvent(
+                estado=row["estado"],
+                ts=row.get("estado_ts"),
+                detalle=_sanitize_bitacora_detail(row.get("evento_detalle")),
+            )
             for row in rows
             if row.get("estado")
         ]

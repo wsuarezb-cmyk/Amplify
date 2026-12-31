@@ -664,6 +664,30 @@
   line-height: 1.5;
 }
 
+.envios-state-message--neutral,
+.envios-event-message--neutral,
+.envios-timeline .envios-event-message--neutral {
+  border-color: var(--color-gray-400);
+  background: var(--color-gray-100);
+  color: var(--color-gray-800);
+}
+
+.envios-state-message--warning,
+.envios-event-message--warning,
+.envios-timeline .envios-event-message--warning {
+  border-color: var(--color-orange-500);
+  background: var(--color-orange-100);
+  color: var(--color-orange-900);
+}
+
+.envios-state-message--error,
+.envios-event-message--error,
+.envios-timeline .envios-event-message--error {
+  border-color: var(--color-red-500);
+  background: var(--color-red-100);
+  color: var(--color-red-900);
+}
+
 .envios-history h4 {
   margin: 15px 0 10px;
   color: var(--color-fg);
@@ -722,6 +746,24 @@
   color: var(--color-fg-muted);
   font-size: 11px;
   line-height: 1.45;
+}
+
+.envios-timeline .envios-event-message {
+  margin: 3px 0 0;
+  padding: 7px 9px;
+  border-left: 3px solid var(--color-green-500);
+  background: var(--color-green-100);
+  color: var(--color-green-900);
+}
+
+.envios-event-detail {
+  display: grid;
+  gap: 3px;
+  margin-top: 3px;
+  color: var(--color-fg-muted);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .envios-empty {

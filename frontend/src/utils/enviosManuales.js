@@ -30,6 +30,17 @@ export function mensajeEstadoEnvio(estado) {
   return ESTADO_MESSAGES[estado] ?? '';
 }
 
+export function tonoMensajeEstadoEnvio(estado) {
+  if (['QA_ERROR', 'ERROR', 'ERROR_ENVIO'].includes(estado)) return 'error';
+  if (estado === 'QA_ALERTA') return 'warning';
+  if (estado === 'RECIBIDO') return 'neutral';
+  return 'success';
+}
+
+export function partesDetalleEvento(detalle) {
+  return detalle ? detalle.split(' | ') : [];
+}
+
 export function obtenerMidsPorPais(mids, pais) {
   if (!pais || !Array.isArray(mids)) return [];
   return mids.filter(mid => mid.pais === pais);

@@ -25,6 +25,7 @@ class EnvioSolicitudResponse(BaseModel):
 class EnvioEstadoEvent(BaseModel):
     estado: str
     ts: datetime | None = None
+    detalle: str | None = None
 
 
 class EnvioSolicitudListItem(BaseModel):

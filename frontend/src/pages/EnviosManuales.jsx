@@ -15,6 +15,8 @@ import {
   etiquetaEstadoEnvio,
   mensajeEstadoEnvio,
   obtenerMidsPorPais,
+  partesDetalleEvento,
+  tonoMensajeEstadoEnvio,
   validarSolicitudEnvio,
 } from '../utils/enviosManuales.js';
 import './EnviosManuales.css';
@@ -403,7 +405,10 @@ export default function EnviosManuales() {
                       <span className="envios-state">{etiquetaEstadoEnvio(selectedRequest.estado)}</span>
                     </div>
                     {mensajeEstadoEnvio(selectedRequest.estado) && (
-                      <p className="envios-state-message" role="status">
+                      <p
+                        className={`envios-state-message envios-state-message--${tonoMensajeEstadoEnvio(selectedRequest.estado)}`}
+                        role="status"
+                      >
                         {mensajeEstadoEnvio(selectedRequest.estado)}
                       </p>
                     )}
@@ -417,7 +422,16 @@ export default function EnviosManuales() {
                               <strong>{etiquetaEstadoEnvio(event.estado)}</strong>
                               <time>{formatDateTime(event.ts)}</time>
                               {mensajeEstadoEnvio(event.estado) && (
-                                <p>{mensajeEstadoEnvio(event.estado)}</p>
+                                <p className={`envios-event-message envios-event-message--${tonoMensajeEstadoEnvio(event.estado)}`}>
+                                  {mensajeEstadoEnvio(event.estado)}
+                                </p>
+                              )}
+                              {event.estado !== 'RECIBIDO' && event.detalle && (
+                                <div className="envios-event-detail">
+                                  {partesDetalleEvento(event.detalle).map((part, partIndex) => (
+                                    <span key={`${part}-${partIndex}`}>{part}</span>
+                                  ))}
+                                </div>
                               )}
                             </div>
                           </li>

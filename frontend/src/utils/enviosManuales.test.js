@@ -5,6 +5,8 @@ import {
   etiquetaEstadoEnvio,
   mensajeEstadoEnvio,
   obtenerMidsPorPais,
+  partesDetalleEvento,
+  tonoMensajeEstadoEnvio,
   validarSolicitudEnvio,
 } from './enviosManuales.js';
 
@@ -39,6 +41,20 @@ test('interpreta los estados de Envíos y explica los errores y la cola', () => 
   assert.match(mensajeEstadoEnvio('QA_ERROR'), /QA/);
   assert.equal(etiquetaEstadoEnvio('ESTADO_NUEVO'), 'ESTADO_NUEVO');
   assert.equal(mensajeEstadoEnvio('CARGADO'), '');
+});
+
+test('separa el detalle de bitácora y asigna tonos legibles por estado', () => {
+  assert.deepEqual(partesDetalleEvento('Filas: 1206 | Sellers: 280 | Alcanzables: 274'), [
+    'Filas: 1206',
+    'Sellers: 280',
+    'Alcanzables: 274',
+  ]);
+  assert.deepEqual(partesDetalleEvento('Detalle sin separador'), ['Detalle sin separador']);
+  assert.equal(tonoMensajeEstadoEnvio('RECIBIDO'), 'neutral');
+  assert.equal(tonoMensajeEstadoEnvio('QA_ALERTA'), 'warning');
+  assert.equal(tonoMensajeEstadoEnvio('QA_ERROR'), 'error');
+  assert.equal(tonoMensajeEstadoEnvio('ERROR'), 'error');
+  assert.equal(tonoMensajeEstadoEnvio('ERROR_ENVIO'), 'error');
 });
 
 test('acepta los datos de solicitud y archivo válidos', () => {

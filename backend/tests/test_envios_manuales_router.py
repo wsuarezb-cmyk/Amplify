@@ -110,7 +110,7 @@ def test_get_solicitud_retorna_linea_de_tiempo(monkeypatch):
 
     assert response.status_code == 200
     assert response.json()["eventos"] == [
-        {"estado": "RECIBIDO", "ts": "2026-12-21T00:00:00Z"}
+        {"estado": "RECIBIDO", "ts": "2026-12-21T00:00:00Z", "detalle": None}
     ]
     assert captured == {
         "request_id": "REQ_20261221_A1B2C3D4",

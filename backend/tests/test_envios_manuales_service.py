@@ -230,6 +230,7 @@ def test_obtener_solicitud_filtra_por_solicitante_y_retorna_timeline():
             "created_at": created_at,
             "estado": "CARGADO",
             "estado_ts": status_time,
+            "evento_detalle": "Archivo cargado correctamente",
         },
     ]])
 
@@ -249,15 +250,48 @@ def test_obtener_solicitud_filtra_por_solicitante_y_retorna_timeline():
         estado_ts=status_time,
         eventos=[
             EnvioEstadoEvent(estado="RECIBIDO", ts=created_at),
-            EnvioEstadoEvent(estado="CARGADO", ts=status_time),
+            EnvioEstadoEvent(
+                estado="CARGADO",
+                ts=status_time,
+                detalle="Archivo cargado correctamente",
+            ),
         ],
     )
     query, params = fake_bq.queries[0]
     assert "s.request_id = @request_id" in query
     assert "s.solicitante = @solicitante" in query
+    assert "b.detalle AS evento_detalle" in query
     assert "persona@example.test" not in query
     assert param_values(params, "request_id") == "REQ_20261220_A1B2C3D4"
     assert param_values(params, "solicitante") == "persona@example.test"
+
+
+def test_obtener_solicitud_enmascara_correos_y_limita_detalle():
+    created_at = datetime(2026, 12, 21, tzinfo=timezone.utc)
+    detalle = f"Contacto: persona.apellido@example.test {'x' * 1100}"
+    fake_bq = FakeBQ([[
+        {
+            "request_id": "REQ_20261221_A1B2C3D4",
+            "nombre_envio": "ENVIO_2026",
+            "area": "CRM",
+            "pais": "CL",
+            "mid": "520000687",
+            "created_at": created_at,
+            "estado": "QA_ERROR",
+            "estado_ts": created_at,
+            "evento_detalle": detalle,
+        },
+    ]])
+
+    result = _service(fake_bq).obtener_solicitud(
+        request_id="REQ_20261221_A1B2C3D4",
+        solicitante="persona@example.test",
+    )
+
+    sanitized = result.eventos[0].detalle
+    assert "persona.apellido@example.test" not in sanitized
+    assert "•••@example.test" in sanitized
+    assert len(sanitized) == 1000
 
 
 def test_obtener_solicitud_no_devuelve_una_solicitud_ajena():
