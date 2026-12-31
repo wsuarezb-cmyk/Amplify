@@ -14,6 +14,7 @@ import {
 import {
   etiquetaEstadoEnvio,
   mensajeEstadoEnvio,
+  obtenerMidsPorPais,
   validarSolicitudEnvio,
 } from '../utils/enviosManuales.js';
 import './EnviosManuales.css';
@@ -22,6 +23,7 @@ const EMPTY_FORM = {
   nombre_envio: '',
   nombre_template: '',
   area: '',
+  pais: '',
   mid_id: '',
   sheet_name: '',
 };
@@ -143,7 +145,7 @@ export default function EnviosManuales() {
     return () => { active = false; };
   }, [catalogosAttempt]);
 
-  const selectedMid = catalogos?.mids?.find(mid => mid.mid_id === form.mid_id);
+  const countryMids = obtenerMidsPorPais(catalogos?.mids, form.pais);
   const formDisabled = submitting || catalogosLoading || Boolean(catalogosError);
 
   async function loadRequests({ append = false } = {}) {
@@ -195,8 +197,16 @@ export default function EnviosManuales() {
 
   function updateForm(event) {
     const { name, value } = event.target;
-    setForm(current => ({ ...current, [name]: value }));
-    setErrors(current => ({ ...current, [name]: undefined }));
+    setForm(current => ({
+      ...current,
+      [name]: value,
+      ...(name === 'pais' ? { mid_id: '' } : {}),
+    }));
+    setErrors(current => ({
+      ...current,
+      [name]: undefined,
+      ...(name === 'pais' ? { mid_id: undefined } : {}),
+    }));
     setRequestError('');
   }
 
@@ -510,6 +520,26 @@ export default function EnviosManuales() {
                     {errors.area && <small id="envios-area-error" className="envios-field-error">{errors.area}</small>}
                   </label>
 
+                  <label className="envios-field" htmlFor="envios-pais">
+                    País <span>*</span>
+                    <select
+                      id="envios-pais"
+                      name="pais"
+                      value={form.pais}
+                      onChange={updateForm}
+                      required
+                      aria-invalid={Boolean(errors.pais)}
+                      aria-describedby={errors.pais ? 'envios-pais-error' : undefined}
+                      disabled={formDisabled}
+                    >
+                      <option value="">Selecciona un país</option>
+                      {catalogos?.paises?.map(pais => (
+                        <option value={pais} key={pais}>{pais}</option>
+                      ))}
+                    </select>
+                    {errors.pais && <small id="envios-pais-error" className="envios-field-error">{errors.pais}</small>}
+                  </label>
+
                   <label className="envios-field" htmlFor="envios-mid">
                     MID <span>*</span>
                     <select
@@ -520,28 +550,16 @@ export default function EnviosManuales() {
                       required
                       aria-invalid={Boolean(errors.mid_id)}
                       aria-describedby={errors.mid_id ? 'envios-mid-error' : undefined}
-                      disabled={formDisabled}
+                      disabled={formDisabled || !form.pais}
                     >
-                      <option value="">Selecciona un MID</option>
-                      {catalogos?.mids?.map(mid => (
+                      <option value="">{form.pais ? 'Selecciona un MID' : 'Selecciona primero un país'}</option>
+                      {countryMids.map(mid => (
                         <option value={mid.mid_id} key={mid.mid_id}>
                           {mid.nombre_mid} · {mid.pais} ({mid.mid_id})
                         </option>
                       ))}
                     </select>
                     {errors.mid_id && <small id="envios-mid-error" className="envios-field-error">{errors.mid_id}</small>}
-                  </label>
-
-                  <label className="envios-field" htmlFor="envios-pais">
-                    País
-                    <input
-                      id="envios-pais"
-                      value={selectedMid?.pais ?? ''}
-                      placeholder="Se asigna según el MID"
-                      readOnly
-                      aria-readonly="true"
-                    />
-                    <small>El país se determina automáticamente a partir del MID.</small>
                   </label>
 
                   <label className="envios-field" htmlFor="envios-hoja">
@@ -632,7 +650,7 @@ export default function EnviosManuales() {
             <h2>Antes de enviar</h2>
             <ul>
               <li>Verifica que el nombre de la hoja exista en el Excel.</li>
-              <li>Selecciona el MID correspondiente; el país se asigna automáticamente.</li>
+              <li>Selecciona primero el país y luego el MID correspondiente.</li>
               <li>Adjunta un archivo .xlsx de hasta 20 MB.</li>
             </ul>
             <p>Amplify registra la solicitud. El procesamiento del Excel ocurre fuera de esta aplicación.</p>

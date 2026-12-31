@@ -30,6 +30,11 @@ export function mensajeEstadoEnvio(estado) {
   return ESTADO_MESSAGES[estado] ?? '';
 }
 
+export function obtenerMidsPorPais(mids, pais) {
+  if (!pais || !Array.isArray(mids)) return [];
+  return mids.filter(mid => mid.pais === pais);
+}
+
 export function validarSolicitudEnvio({ form, file, catalogos }) {
   const errors = {};
   const nombreEnvio = String(form.nombre_envio ?? '').trim();
@@ -48,9 +53,16 @@ export function validarSolicitudEnvio({ form, file, catalogos }) {
   if (!Array.isArray(catalogos?.areas) || !catalogos.areas.includes(form.area)) {
     errors.area = 'Selecciona un área válida.';
   }
-  if (!Array.isArray(catalogos?.mids)
-    || !catalogos.mids.some(mid => mid.mid_id === form.mid_id)) {
+  if (!Array.isArray(catalogos?.paises) || !catalogos.paises.includes(form.pais)) {
+    errors.pais = 'Selecciona un país válido.';
+  }
+  const selectedMid = Array.isArray(catalogos?.mids)
+    ? catalogos.mids.find(mid => mid.mid_id === form.mid_id)
+    : undefined;
+  if (!selectedMid) {
     errors.mid_id = 'Selecciona un MID válido.';
+  } else if (selectedMid.pais !== form.pais) {
+    errors.mid_id = 'Selecciona un MID que corresponda al país elegido.';
   }
   if (!sheetName) errors.sheet_name = 'El nombre de la hoja es obligatorio.';
 

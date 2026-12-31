@@ -4,17 +4,29 @@ import {
   ENVIOS_MAX_FILE_BYTES,
   etiquetaEstadoEnvio,
   mensajeEstadoEnvio,
+  obtenerMidsPorPais,
   validarSolicitudEnvio,
 } from './enviosManuales.js';
 
+const mids = [
+  { nombre_mid: 'CL_Sellers', mid_id: '520000687', pais: 'CL' },
+  { nombre_mid: 'CL_Operacionales_Sellers', mid_id: '520002550', pais: 'CL' },
+  { nombre_mid: 'CL_Sellers_TRX', mid_id: '520005382', pais: 'CL' },
+  { nombre_mid: 'CO_Sellers', mid_id: '520000690', pais: 'CO' },
+  { nombre_mid: 'CO_Operacionales_Sellers', mid_id: '520002569', pais: 'CO' },
+  { nombre_mid: 'PE_Sellers', mid_id: '520000688', pais: 'PE' },
+  { nombre_mid: 'PE_Operacionales_Sellers', mid_id: '520002551', pais: 'PE' },
+];
 const catalogos = {
   areas: ['CRM', 'Comercial', 'Sellers'],
-  mids: [{ nombre_mid: 'CL_Sellers', mid_id: '520000687', pais: 'CL' }],
+  paises: ['CL', 'CO', 'PE'],
+  mids,
 };
 const form = {
   nombre_envio: 'Campana_2026-10',
   nombre_template: 'Template semanal',
   area: 'CRM',
+  pais: 'CL',
   mid_id: '520000687',
   sheet_name: 'Hoja1',
 };
@@ -33,6 +45,20 @@ test('acepta los datos de solicitud y archivo válidos', () => {
   assert.deepEqual(validarSolicitudEnvio({ form, file: archivo, catalogos }), {});
 });
 
+test('filtra los MIDs por país y exige que país y MID coincidan', () => {
+  assert.equal(obtenerMidsPorPais(mids, 'CL').length, 3);
+  assert.equal(obtenerMidsPorPais(mids, 'CO').length, 2);
+  assert.equal(obtenerMidsPorPais(mids, 'PE').length, 2);
+  assert.deepEqual(obtenerMidsPorPais(mids, ''), []);
+
+  const errors = validarSolicitudEnvio({
+    form: { ...form, pais: 'CO' },
+    file: archivo,
+    catalogos,
+  });
+  assert.match(errors.mid_id, /corresponda al país/);
+});
+
 test('valida campos requeridos, catálogo y formato del nombre', () => {
   const errors = validarSolicitudEnvio({
     form: {
@@ -40,6 +66,7 @@ test('valida campos requeridos, catálogo y formato del nombre', () => {
       nombre_envio: 'nombre con espacios',
       nombre_template: '  ',
       area: 'Otra área',
+      pais: '',
       mid_id: '999',
       sheet_name: '',
     },
@@ -50,6 +77,7 @@ test('valida campos requeridos, catálogo y formato del nombre', () => {
   assert.match(errors.nombre_envio, /sin espacios/);
   assert.match(errors.nombre_template, /obligatorio/);
   assert.match(errors.area, /área válida/);
+  assert.match(errors.pais, /país válido/);
   assert.match(errors.mid_id, /MID válido/);
   assert.match(errors.sheet_name, /hoja es obligatorio/);
 });
