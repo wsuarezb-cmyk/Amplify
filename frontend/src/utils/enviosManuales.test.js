@@ -80,7 +80,7 @@ test('acepta el límite de 20 MB y rechaza el primer byte sobre el límite', () 
   }).archivo, /20 MB/);
 });
 
-test('rechaza archivos vacíos y extensiones distintas de xlsx', () => {
+test('rechaza archivos vacíos y extensiones distintas de xlsx, incluido csv', () => {
   assert.match(validarSolicitudEnvio({
     form,
     file: null,
@@ -94,6 +94,11 @@ test('rechaza archivos vacíos y extensiones distintas de xlsx', () => {
   assert.match(validarSolicitudEnvio({
     form,
     file: { name: 'solicitud.xlsm', size: 1024 },
+    catalogos,
+  }).archivo, /\.xlsx/);
+  assert.match(validarSolicitudEnvio({
+    form,
+    file: { name: 'solicitud.csv', size: 1024 },
     catalogos,
   }).archivo, /\.xlsx/);
 });

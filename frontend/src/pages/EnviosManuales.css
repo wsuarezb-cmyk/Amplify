@@ -138,11 +138,46 @@
   margin-top: 4px;
 }
 
-.envios-file-field input[type='file'] {
-  min-height: 45px;
-  padding: 6px;
-  border-style: dashed;
+.envios-file-field > label {
+  display: block;
+  color: var(--color-fg-muted);
+}
+
+.envios-file-field > label span {
+  color: var(--color-green-700);
+}
+
+.envios-file-dropzone {
+  margin-top: 6px;
+  padding: 10px;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: 5px;
   background: #fbfcfa;
+  transition: border-color .15s ease, background-color .15s ease;
+}
+
+.envios-file-dropzone.is-dragging {
+  border-color: var(--color-green-500);
+  background: var(--color-green-100);
+}
+
+.envios-file-dropzone.is-disabled {
+  cursor: wait;
+  opacity: .7;
+}
+
+.envios-file-drop-prompt {
+  display: block;
+  color: var(--color-fg-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.envios-file-field input[type='file'] {
+  min-height: 38px;
+  padding: 6px 0 0;
+  border: 0;
+  background: transparent;
 }
 
 .envios-file-field input[type='file']::file-selector-button {

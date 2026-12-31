@@ -87,6 +87,7 @@ export default function EnviosManuales() {
   const [activeView, setActiveView] = useState('form');
   const [form, setForm] = useState(EMPTY_FORM);
   const [file, setFile] = useState(null);
+  const [draggingFile, setDraggingFile] = useState(false);
   const [catalogos, setCatalogos] = useState(null);
   const [catalogosLoading, setCatalogosLoading] = useState(true);
   const [catalogosError, setCatalogosError] = useState('');
@@ -107,6 +108,23 @@ export default function EnviosManuales() {
   const submittingRef = useRef(false);
   const detailRequestRef = useRef(0);
   const fileInputRef = useRef(null);
+
+  useEffect(() => {
+    if (activeView !== 'form' || submission) return undefined;
+
+    function preventBrowserFileDrop(event) {
+      if (Array.from(event.dataTransfer?.types ?? []).includes('Files')) {
+        event.preventDefault();
+      }
+    }
+
+    window.addEventListener('dragover', preventBrowserFileDrop);
+    window.addEventListener('drop', preventBrowserFileDrop);
+    return () => {
+      window.removeEventListener('dragover', preventBrowserFileDrop);
+      window.removeEventListener('drop', preventBrowserFileDrop);
+    };
+  }, [activeView, submission]);
 
   useEffect(() => {
     let active = true;
@@ -182,10 +200,39 @@ export default function EnviosManuales() {
     setRequestError('');
   }
 
-  function updateFile(event) {
-    setFile(event.target.files?.[0] ?? null);
-    setErrors(current => ({ ...current, archivo: undefined }));
+  function updateFile(files) {
+    const selectedFiles = Array.from(files ?? []);
     setRequestError('');
+    if (selectedFiles.length > 1) {
+      setFile(null);
+      setErrors(current => ({ ...current, archivo: 'Adjunta un solo archivo.' }));
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
+    const selectedFile = selectedFiles[0] ?? null;
+    setFile(selectedFile);
+    const validationErrors = validarSolicitudEnvio({ form, file: selectedFile, catalogos });
+    setErrors(current => ({ ...current, archivo: validationErrors.archivo }));
+  }
+
+  function handleFileDragOver(event) {
+    event.preventDefault();
+    if (formDisabled) {
+      event.dataTransfer.dropEffect = 'none';
+      return;
+    }
+    event.dataTransfer.dropEffect = 'copy';
+    if (Array.from(event.dataTransfer.types ?? []).includes('Files')) {
+      setDraggingFile(true);
+    }
+  }
+
+  function handleFileDrop(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    setDraggingFile(false);
+    if (!formDisabled) updateFile(event.dataTransfer.files);
   }
 
   async function submitRequest(event) {
@@ -514,18 +561,35 @@ export default function EnviosManuales() {
                   </label>
                 </div>
 
-                <label className="envios-field envios-file-field" htmlFor="envios-archivo">
-                  Archivo Excel (.xlsx) <span>*</span>
-                  <input
-                    ref={fileInputRef}
-                    id="envios-archivo"
-                    type="file"
-                    accept=".xlsx"
-                    onChange={updateFile}
-                    aria-invalid={Boolean(errors.archivo)}
-                    aria-describedby={errors.archivo ? 'envios-archivo-error' : 'envios-archivo-hint'}
-                    disabled={formDisabled}
-                  />
+                <div className="envios-field envios-file-field">
+                  <label htmlFor="envios-archivo">Archivo Excel (.xlsx) <span>*</span></label>
+                  <div
+                    className={`envios-file-dropzone${draggingFile ? ' is-dragging' : ''}${formDisabled ? ' is-disabled' : ''}`}
+                    onDragEnter={event => {
+                      if (Array.from(event.dataTransfer?.types ?? []).includes('Files')) {
+                        setDraggingFile(true);
+                      }
+                    }}
+                    onDragOver={handleFileDragOver}
+                    onDragLeave={event => {
+                      if (!event.currentTarget.contains(event.relatedTarget)) {
+                        setDraggingFile(false);
+                      }
+                    }}
+                    onDrop={handleFileDrop}
+                  >
+                    <span className="envios-file-drop-prompt">Arrastra tu archivo Excel aquí o selecciónalo</span>
+                    <input
+                      ref={fileInputRef}
+                      id="envios-archivo"
+                      type="file"
+                      accept=".xlsx"
+                      onChange={event => updateFile(event.target.files)}
+                      aria-invalid={Boolean(errors.archivo)}
+                      aria-describedby={errors.archivo ? 'envios-archivo-error' : 'envios-archivo-hint'}
+                      disabled={formDisabled}
+                    />
+                  </div>
                   {errors.archivo
                     ? <small id="envios-archivo-error" className="envios-field-error">{errors.archivo}</small>
                     : <small id="envios-archivo-hint">Un solo archivo, hasta 20 MB. No se aceptan archivos .xls ni .xlsm.</small>}
@@ -535,7 +599,7 @@ export default function EnviosManuales() {
                       <span>{file.name} · {formatFileSize(file.size)}</span>
                     </span>
                   )}
-                </label>
+                </div>
 
                 {requestError && <p className="envios-message error" role="alert">{requestError}</p>}
 
