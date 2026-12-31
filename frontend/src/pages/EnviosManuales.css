@@ -389,6 +389,10 @@
   gap: 8px;
 }
 
+.envios-confirmation .envios-request-id-inline {
+  justify-content: center;
+}
+
 .envios-history-heading .envios-request-id-inline {
   margin-bottom: 5px;
 }
