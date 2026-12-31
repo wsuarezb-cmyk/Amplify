@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowClockwiseRegular,
   CheckmarkCircleRegular,
+  CopyRegular,
   DocumentRegular,
 } from '@fluentui/react-icons';
 import {
@@ -38,6 +39,48 @@ function formatDateTime(value) {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(date);
+}
+
+function CopyRequestId({ requestId }) {
+  const [copyStatus, setCopyStatus] = useState('');
+  const statusTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => window.clearTimeout(statusTimerRef.current);
+  }, []);
+
+  function showCopyStatus(status) {
+    setCopyStatus(status);
+    window.clearTimeout(statusTimerRef.current);
+    statusTimerRef.current = window.setTimeout(() => setCopyStatus(''), 2000);
+  }
+
+  async function copyRequestId() {
+    try {
+      if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+        throw new Error('Clipboard API no disponible');
+      }
+      await navigator.clipboard.writeText(requestId);
+      showCopyStatus('Copiado');
+    } catch {
+      showCopyStatus('No se pudo copiar');
+    }
+  }
+
+  return (
+    <span className="envios-copy-request">
+      <button
+        type="button"
+        className="envios-copy-request-button"
+        aria-label="Copiar número de solicitud"
+        title="Copiar número de solicitud"
+        onClick={copyRequestId}
+      >
+        <CopyRegular aria-hidden="true" />
+      </button>
+      <span className="envios-copy-request-status" aria-live="polite">{copyStatus}</span>
+    </span>
+  );
 }
 
 export default function EnviosManuales() {
@@ -293,7 +336,10 @@ export default function EnviosManuales() {
                   <>
                     <div className="envios-history-heading">
                       <div>
-                        <code>{selectedRequest.request_id}</code>
+                        <div className="envios-request-id-inline">
+                          <code>{selectedRequest.request_id}</code>
+                          <CopyRequestId requestId={selectedRequest.request_id} />
+                        </div>
                         <h3>{selectedRequest.nombre_envio || 'Solicitud manual'}</h3>
                         <p>{[selectedRequest.area, selectedRequest.pais, selectedRequest.mid].filter(Boolean).join(' · ')}</p>
                       </div>
@@ -341,7 +387,10 @@ export default function EnviosManuales() {
           </p>
           <div className="envios-request-id">
             <span>Número de solicitud</span>
-            <code>{submission.request_id}</code>
+            <div className="envios-request-id-inline">
+              <code>{submission.request_id}</code>
+              <CopyRequestId requestId={submission.request_id} />
+            </div>
           </div>
           <p className="envios-confirmation-state">Estado inicial: <strong>{submission.estado}</strong></p>
           <button className="envios-primary" type="button" onClick={resetForm}>

@@ -345,6 +345,60 @@
 .envios-request-id code {
   color: var(--color-green-900);
   font: 600 16px var(--font-mono);
+  user-select: text;
+}
+
+.envios-request-id-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.envios-history-heading .envios-request-id-inline {
+  margin-bottom: 5px;
+}
+
+.envios-request-id-inline code {
+  user-select: text;
+}
+
+.envios-copy-request {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+}
+
+.envios-copy-request-button {
+  display: inline-grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  color: var(--color-fg);
+  background: var(--color-surface);
+  cursor: pointer;
+}
+
+.envios-copy-request-button:hover {
+  background: var(--color-bg-subtle);
+}
+
+.envios-copy-request-button:focus-visible {
+  outline: 2px solid var(--color-green-500);
+  outline-offset: 2px;
+}
+
+.envios-copy-request-button svg {
+  width: 16px;
+  height: 16px;
+}
+
+.envios-copy-request-status {
+  color: var(--color-fg-muted);
+  font-size: 11px;
 }
 
 .envios-confirmation-state {
