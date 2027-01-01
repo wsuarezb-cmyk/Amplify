@@ -50,6 +50,7 @@ class EnviosSolicitudesResponse(BaseModel):
 class EnvioSolicitudDetalle(EnvioSolicitudListItem):
     eventos: list[EnvioEstadoEvent]
     puede_decidir: bool = False
+    puede_descargar_de: bool = False
 
 
 class EnvioDecisionRequest(BaseModel):

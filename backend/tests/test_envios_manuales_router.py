@@ -3,6 +3,7 @@ from io import BytesIO
 from types import SimpleNamespace
 from zipfile import ZIP_DEFLATED, ZipFile
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -480,3 +481,57 @@ def test_post_decision_rechaza_motivo_con_salto_o_mas_de_500(monkeypatch):
             },
         )
         assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("role", "visible", "disponible", "archivo", "status"),
+    [
+        ("VIEWER", True, True, ("DE_ENVIO_2026.xlsx", b"PK\x03\x04de"), 200),
+        ("ADMIN", True, True, ("DE_ENVIO_2026.xlsx", b"PK\x03\x04de"), 200),
+        ("VIEWER", False, True, None, 404),
+        ("VIEWER", True, False, None, 409),
+        ("VIEWER", True, True, None, 404),
+    ],
+)
+def test_get_data_extension_respeta_visibilidad_estado_y_existencia(
+    monkeypatch, role, visible, disponible, archivo, status
+):
+    user = UserContext(
+        user_id="test-user",
+        email="iap.user@example.test",
+        full_name="Usuario Prueba",
+        role=role,
+    )
+    captured = {}
+
+    class FakeService:
+        def obtener_solicitud(self, **kwargs):
+            captured.update(kwargs)
+            if not visible:
+                return None
+            return EnvioSolicitudDetalle(
+                request_id="REQ_20261222_A1B2C3D4",
+                nombre_envio="ENVIO_2026",
+                created_at=datetime(2026, 12, 22, tzinfo=timezone.utc),
+                eventos=[],
+                puede_descargar_de=disponible,
+            )
+
+        def descargar_data_extension(self, **kwargs):
+            assert visible and disponible
+            return archivo
+
+    monkeypatch.setattr(envios_manuales, "_get_service", lambda: FakeService())
+    response = TestClient(_app(user)).get(
+        "/api/envios/solicitudes/REQ_20261222_A1B2C3D4/data-extension"
+    )
+
+    assert response.status_code == status
+    assert captured["ver_todas"] is (role == "ADMIN")
+    assert captured["solicitante"] == "iap.user@example.test"
+    if status == 200:
+        assert response.content == archivo[1]
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["content-disposition"] == (
+            'attachment; filename="DE_ENVIO_2026.xlsx"'
+        )

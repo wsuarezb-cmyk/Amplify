@@ -1,7 +1,8 @@
 # Envíos manuales — estado de Amplify y revisión del contrato
 
 **Fecha de actualización:** 2026-12-31
-**Estado:** las instrucciones actualizadas reportan las Fases 0–2 verificadas en producción; la Fase 3 sigue pendiente de publicación y aceptación integrada. T5 (aprobación/rechazo manual) quedó implementada y validada localmente, pendiente de publicación. T6 (descarga del DE) espera confirmación del repositorio de procesamiento y la decisión de acceso.
+**Estado:** las instrucciones actualizadas reportan las Fases 0–2 verificadas en producción; la Fase 3 sigue pendiente de publicación y aceptación integrada. T5 (aprobación/rechazo manual) y T6 (descarga del DE) quedaron implementadas y validadas localmente, pendientes de publicación. T6 falta aceptarla con un DE real.
+
 
 Este documento registra la parte implementada en Amplify y contrasta el contrato conocido con
 `INSTRUCCIONES-BUILD-ENVIOS-MANUALES.md`, recibido para el repositorio `build-envios-manuales`.
@@ -24,8 +25,8 @@ Las instrucciones del repositorio de procesamiento tienen buenas salvaguardas y 
 adecuado. Sin embargo, su contrato está desactualizado en datos que el job necesita para leer la
 solicitud. Se recomienda actualizar ese contrato en ambos repositorios antes de comenzar la
 implementación del procesamiento. La Fase 0 del otro repositorio debe realizarse y aprobarse antes
-de elegir tecnología o disparador. El acceso al DE desde Amplify (T6) sigue pendiente de confirmar
-con ese repositorio.
+de elegir tecnología o disparador.
+
 
 ## Trabajo realizado en Amplify
 
@@ -58,7 +59,9 @@ Archivos principales: [router](../../backend/routers/envios_manuales.py),
 - Seguimiento de solicitudes con estado y bitácora.
 - Cola administrativa para solicitudes por decidir y acciones de aprobación/rechazo manual; el
   servidor exige `ADMIN` y registra decisiones como eventos append-only.
-- La descarga del DE aún no está implementada; depende de resolver T6.
+- Descarga del DE (`solicitudes/{request_id}/salida/DE_{nombre_envio}.xlsx`) para el solicitante y
+  `ADMIN`, solo con la solicitud en `SUBIDO`.
+
 
 Archivos principales: [página](../../frontend/src/pages/EnviosManuales.jsx),
 [cliente API](../../frontend/src/services/api.js),
@@ -145,9 +148,10 @@ cargas o procedimientos.
 4. **Aprobación y descarga del DE:** T5 implementa localmente la aprobación (`QA_ALERTA`) y el
    rechazo (`RECHAZADO`) como eventos append-only. Solo `ADMIN` puede decidir; se permite
    autoaprobación; Build confirmó que no emite `RECHAZADO`; el motivo exige 10–500 caracteres sin
-   saltos de línea. T5 aún no está desplegada. Para T6 falta que Build confirme que `envio.py`
-   almacena el DE en el bucket y decidir quién puede descargarlo. El envío real permanece bloqueado
+   saltos de línea. Build confirmó que guarda el DE en el bucket y T6 permite descargarlo al
+   solicitante y a `ADMIN`. T5 y T6 aún no están desplegadas. El envío real permanece bloqueado
    hasta validar el flujo integrado.
+
 5. **Identidad y permisos:** definir las identidades de los jobs y permisos mínimos para GCS y
    BigQuery. No se ha probado el acceso del runtime de Cloud Run al bucket ni se han otorgado
    permisos al consumidor.
@@ -168,13 +172,15 @@ repositorio.
 | Amplify Fase 2 — frontend | Implementada; las instrucciones actualizadas reportan verificación de producción el 2026-12-22. No se repitió en esta ejecución. |
 | Amplify Fase 3 — seguimiento | Implementada localmente y cubierta por pruebas; pendiente de despliegue, aceptación integrada y validar permisos de lectura de la bitácora desde el runtime. |
 | Amplify T5 — aprobación/rechazo manual | Implementada localmente; pruebas y dry-run aprobados. Pendiente de publicación y aceptación integrada. |
-| Amplify T6 — descarga del DE | Pendiente de confirmar almacenamiento del DE desde Build y decidir quién puede descargarlo. |
+| Amplify T6 — descarga del DE | Implementada localmente. Pendiente de publicación y aceptación con un DE real (al revisar el bucket no había objetos en `salida/`). |
+
 | Build Fase 0 — reconocimiento | Pendiente de ejecutarse en el repositorio `build-envios-manuales` y aprobarse. |
 | Build Fases 1–5 | Pendientes; respetar el orden y las aprobaciones de sus instrucciones. |
 
 Validaciones locales de esta actualización:
 
-- Backend: suite completa, `243 passed` usando `C:\Data\Comunicaciones\Flujo calendario\.venv\Scripts\python.exe`.
+- Backend: suite completa, `256 passed` usando `C:\Data\Comunicaciones\Flujo calendario\.venv\Scripts\python.exe`.
+
 - Frontend: `73` pruebas pasaron y `npm run build` finalizó correctamente; el build advierte que el chunk principal supera 500 kB.
 - BigQuery: `dry_run` aceptado para las cuatro consultas SQL modificadas (mis solicitudes, cola de decisión, detalle y registro de decisión). No se ejecutaron escrituras; ADC mostró la advertencia de credenciales de usuario sin quota project.
 - `git diff --check` pasó. Se instaló `python-multipart==0.0.34` solo en el entorno virtual indicado para habilitar las pruebas del router; no se modificó el manifiesto.
@@ -185,4 +191,4 @@ Validaciones locales de esta actualización:
 - No se ejecutó el DDL de [`automatizacion_envios_solicitudes.sql`](../sql/automatizacion_envios_solicitudes.sql).
 - No se cambiaron IAM, Cloud Run, Scheduler, Cloud Run Jobs, credenciales ni configuración SFTP.
 - No se ejecutaron el constructor, `sp_qa_envio`, cargas de staging ni envíos SFTP.
-- T5 se guardó en un commit local; no se hizo push.
+- T5 y T6 se guardaron en commits locales; no se hizo push.

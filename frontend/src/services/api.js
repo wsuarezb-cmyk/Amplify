@@ -302,6 +302,20 @@ export function getEnviosSolicitud(requestId) {
   return api.get(`/api/envios/solicitudes/${encodeURIComponent(requestId)}`);
 }
 
+export async function descargarEnviosDataExtension(requestId) {
+  const response = await fetch(
+    `/api/envios/solicitudes/${encodeURIComponent(requestId)}/data-extension`,
+  );
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`;
+    try { detail = formatErrorDetail((await response.json()).detail, detail); } catch { /* no-JSON */ }
+    throw new Error(detail);
+  }
+  const filename = (response.headers.get('Content-Disposition') ?? '')
+    .match(/filename="([^"]+)"/)?.[1] ?? 'data_extension.xlsx';
+  return { blob: await response.blob(), filename };
+}
+
 export function decidirEnviosSolicitud(requestId, decision) {
   return api.post(
     `/api/envios/solicitudes/${encodeURIComponent(requestId)}/decision`,

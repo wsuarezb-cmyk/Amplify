@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowClockwiseRegular,
+  ArrowDownloadRegular,
   CheckmarkCircleRegular,
   CopyRegular,
   DocumentRegular,
@@ -8,6 +9,7 @@ import {
 import {
   createEnviosSolicitud,
   decidirEnviosSolicitud,
+  descargarEnviosDataExtension,
   getEnviosCatalogos,
   getEnviosSolicitud,
   getEnviosSolicitudes,
@@ -88,6 +90,41 @@ function CopyRequestId({ requestId }) {
       </button>
       <span className="envios-copy-request-status" aria-live="polite">{copyStatus}</span>
     </span>
+  );
+}
+
+function DownloadDataExtension({ requestId }) {
+  const [downloading, setDownloading] = useState(false);
+  const [error, setError] = useState('');
+
+  async function download() {
+    setDownloading(true);
+    setError('');
+    try {
+      const { blob, filename } = await descargarEnviosDataExtension(requestId);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (downloadError) {
+      setError(downloadError.message || 'No se pudo descargar la Data Extension.');
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  return (
+    <div className="envios-decision-actions">
+      <button type="button" className="envios-secondary" onClick={download} disabled={downloading}>
+        <ArrowDownloadRegular aria-hidden="true" />
+        {downloading ? 'Descargando…' : 'Descargar Data Extension'}
+      </button>
+      {error && <p className="envios-message error" role="alert">{error}</p>}
+    </div>
   );
 }
 
@@ -536,6 +573,12 @@ export default function EnviosManuales() {
                           selectedLatestEvent?.decision_manual,
                         )}
                       </p>
+                    )}
+                    {selectedRequest.puede_descargar_de && (
+                      <DownloadDataExtension
+                        key={selectedRequest.request_id}
+                        requestId={selectedRequest.request_id}
+                      />
                     )}
                     {selectedRequest.puede_decidir && (
                       <div className="envios-decision-actions">

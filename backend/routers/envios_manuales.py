@@ -117,6 +117,60 @@ def get_solicitud(
     return solicitud
 
 
+@router.get("/solicitudes/{request_id}/data-extension")
+def get_data_extension(
+    request_id: str,
+    user: UserContext = Depends(get_current_user),
+):
+    try:
+        service = _get_service()
+        solicitud = service.obtener_solicitud(
+            request_id=request_id,
+            solicitante=user.email,
+            ver_todas=user.role == "ADMIN",
+        )
+        if solicitud is None:
+            raise HTTPException(status_code=404, detail="Solicitud no encontrada.")
+        if not solicitud.puede_descargar_de:
+            raise HTTPException(
+                status_code=409,
+                detail="La Data Extension solo está disponible cuando la solicitud está en SUBIDO.",
+            )
+        archivo = service.descargar_data_extension(
+            request_id=solicitud.request_id,
+            nombre_envio=solicitud.nombre_envio,
+        )
+    except GoogleAPICallError as exc:
+        logger.error(
+            "Error descargando Data Extension (tipo=%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="No se pudo descargar la Data Extension.",
+        ) from exc
+    if archivo is None:
+        raise HTTPException(
+            status_code=404,
+            detail="El archivo aún no se ha generado o ya se eliminó (se conserva 60 días).",
+        )
+
+    filename, content = archivo
+    logger.info(
+        "Descarga de Data Extension usuario=%s request_id=%s",
+        user.email,
+        solicitud.request_id,
+    )
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @router.post(
     "/solicitudes/{request_id}/decision",
     response_model=EnvioDecisionResponse,

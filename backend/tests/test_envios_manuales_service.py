@@ -480,3 +480,64 @@ def test_rechaza_catalogos_no_permitidos(fake_bq, field, value, message):
         _service(fake_bq, FakeStorage()).crear_solicitud(**values)
 
     assert fake_bq.queries == []
+
+
+class DownloadStorage(FakeStorage):
+    def __init__(self, content):
+        super().__init__()
+        self.content = content
+        self.requested = []
+
+    def download_bytes(self, path):
+        self.requested.append(path)
+        return self.content
+
+
+def test_data_extension_se_lee_de_la_ruta_acordada():
+    storage = DownloadStorage(b"contenido-de")
+
+    result = _service(FakeBQ([]), storage).descargar_data_extension(
+        request_id="REQ_20261222_A1B2C3D4",
+        nombre_envio="ENVIO_2026",
+    )
+
+    assert result == ("DE_ENVIO_2026.xlsx", b"contenido-de")
+    assert storage.requested == [
+        "solicitudes/REQ_20261222_A1B2C3D4/salida/DE_ENVIO_2026.xlsx"
+    ]
+
+
+@pytest.mark.parametrize("nombre", [None, "", "../otro", 'a"b', "a\r\nb"])
+def test_data_extension_no_usa_nombres_inseguros(nombre):
+    storage = DownloadStorage(b"contenido-de")
+
+    result = _service(FakeBQ([]), storage).descargar_data_extension(
+        request_id="REQ_20261222_A1B2C3D4",
+        nombre_envio=nombre,
+    )
+
+    assert result is None
+    assert storage.requested == []
+
+
+@pytest.mark.parametrize(
+    ("estados", "esperado"),
+    [(["QA_ALERTA", "SUBIDO"], True), (["SUBIDO", "ERROR_ENVIO"], False)],
+)
+def test_data_extension_solo_disponible_si_ultimo_estado_es_subido(estados, esperado):
+    rows = [
+        {
+            "request_id": "REQ_20261222_A1B2C3D4",
+            "created_at": datetime(2026, 12, 22, tzinfo=timezone.utc),
+            "estado": estado,
+            "estado_ts": datetime(2026, 12, 22, hora, tzinfo=timezone.utc),
+        }
+        for hora, estado in enumerate(estados)
+    ]
+
+    result = _service(FakeBQ([rows])).obtener_solicitud(
+        request_id="REQ_20261222_A1B2C3D4",
+        solicitante="persona@example.test",
+    )
+
+    assert result.puede_descargar_de is esperado

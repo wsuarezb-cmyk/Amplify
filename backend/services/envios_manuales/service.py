@@ -30,6 +30,7 @@ _EMAIL_PATTERN = re.compile(
     flags=re.ASCII,
 )
 _MAX_BITACORA_DETAIL_CHARS = 1000
+_SAFE_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def _sanitize_bitacora_detail(detail: str | None) -> str | None:
@@ -350,7 +351,25 @@ ORDER BY b.ts ASC""",
             decision_manual=latest_event.decision_manual if latest_event else None,
             eventos=eventos,
             puede_decidir=puede_decidir,
+            puede_descargar_de=bool(latest_event and latest_event.estado == "SUBIDO"),
         )
+
+    def descargar_data_extension(
+        self,
+        *,
+        request_id: str,
+        nombre_envio: str | None,
+    ) -> tuple[str, bytes] | None:
+        """El nombre va a la ruta de GCS y a la cabecera: solo caracteres seguros."""
+        if not nombre_envio or not _SAFE_NAME_PATTERN.fullmatch(nombre_envio):
+            return None
+        filename = f"DE_{nombre_envio}.xlsx"
+        content = self.storage.download_bytes(
+            f"solicitudes/{request_id}/salida/{filename}"
+        )
+        if content is None:
+            return None
+        return filename, content
 
     def registrar_decision(
         self,
